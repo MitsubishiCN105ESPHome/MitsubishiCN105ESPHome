@@ -21,6 +21,7 @@ FetchContent_MakeAvailable(googletest)
 
 # Source du composant (chemin relatif vers components/cn105)
 set(CN105_SRC_DIR "${CMAKE_SOURCE_DIR}/../../components/cn105")
+add_subdirectory("${CN105_SRC_DIR}" cn105_protocol)
 
 # Stubs ESPHome
 include_directories(${CMAKE_SOURCE_DIR}/mocks)
@@ -55,6 +56,7 @@ add_executable(cn105_tests
 )
 
 target_link_libraries(cn105_tests
+    cn105_protocol
     GTest::gtest
     GTest::gtest_main
 )

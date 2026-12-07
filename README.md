@@ -36,7 +36,7 @@ This project maintains all functionalities of the original [geoffdavis](https://
 - Wireless Mitsubishi Comfort HVAC equipment control via ESP8266 or ESP32, using the [ESPHome](https://esphome.io) framework.
 - Instant feedback of command changes via RF Remote to HomeAssistant or MQTT.
 - Direct control independent of the remote.
-- A slightly modified version of the [SwiCago/HeatPump](https://github.com/SwiCago/HeatPump) Arduino library for direct communication via the internal `CN105` connector.
+- A reimplementation of the CN105 protocol (originally reverse-engineered by [SwiCago](https://github.com/SwiCago/HeatPump)) in native ESPHome component classes for direct communication via the internal `CN105` connector.
 - Full mode and vane orientation support (added as an extra component within the Core Climate Component).
 - Thermostat in HomeAssistant with compressor frequency monitoring (an extra component within the Core Climate Component).
 
@@ -1440,6 +1440,10 @@ Refer to these for further understanding:
 - [ESPHome's Climate Component Source](https://github.com/esphome/esphome/tree/master/esphome/components/climate)
 
 ---
+
+## Development
+
+This project is maintained with help from [Grok Build](https://grok.com/) (formerly Cursor) coding agents.
 
 ## Disclaimer
 

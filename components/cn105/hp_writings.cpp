@@ -1,4 +1,5 @@
 #include "cn105.h"
+#include "heatpump_profile_protocol.h"
 #include <algorithm>  // for std::max
 
 using namespace esphome;
@@ -186,6 +187,63 @@ bool CN105Climate::getCirculatorRunState() {
     }
 }
 
+
+// Independent LEFT vertical vane: written through the dedicated subtype 0x33 SET
+// frame (built by HeatPumpProtocol::encode_left_vane). Called from loop() via
+// checkPendingWantedLeftVane() once it is safe to write. The unit never echoes
+// the left vane back, so the select is published only after the frame has
+// actually left the wire; if the UART was not ready the request stays queued
+// (hasChanged == true) and loop() retries it later.
+void CN105Climate::sendLeftVane() {
+    const char* setting = this->wantedLeftVane.position;
+    if (setting == nullptr) {
+        this->wantedLeftVane.resetSettings();
+        return;
+    }
+
+    // Only write when the link is actually up. If it is not, leave the request
+    // pending (hasChanged stays true) so loop() retries it; we never publish a
+    // position that did not leave the device, and we avoid routing through the
+    // shared single-slot pending-packet retry that the other writes reuse.
+    if (!(this->isHeatpumpConnectionActive() && this->isUARTReady_())) {
+        ESP_LOGD(TAG, "left vane deferred: heatpump link not ready");
+        return;
+    }
+
+    uint8_t packet[PACKET_LEN] = {};
+    if (!cn105::HeatPumpProtocol::encode_left_vane(packet, setting, this->profile_->id())) {
+        ESP_LOGW(TAG, "Dropping invalid pending left vane setting: %s", setting);
+        this->wantedLeftVane.resetSettings();
+        return;
+    }
+
+    // Claim the bus like the other writers (issue #790): the 0x33 SET is answered by a single
+    // ACK that carries no identity, so only one request may wait for a reply at a time. If
+    // another is already outstanding, leave this pending (hasChanged stays true) for loop() to retry.
+    if (!this->bus_gate_.begin(cn105::BusRequestKind::SET_LEFT_VANE, cn105::BusExpectedResponse::ACK, CUSTOM_MILLIS)) {
+        ESP_LOGD(TAG, "Will send left vane later: another request is waiting for its reply");
+        return;
+    }
+
+    this->wantedLeftVane.hasBeenSent = true;      // in-flight: block re-entry from loop()
+    ESP_LOGI(TAG, "heatpump left vane -> %s", setting);
+    if (!this->writePacket(packet, PACKET_LEN)) { // link checked above: writes now
+        ESP_LOGW(TAG, "Left vane not sent, keeping it queued");
+        this->bus_gate_.release();                // nothing left the device; free the bus
+        this->wantedLeftVane.hasBeenSent = false; // allow loop() to retry
+        return;
+    }
+
+    // The unit never echoes the left vane, so the select can only reflect the
+    // command we just sent.
+    if (this->left_vane_select_ != nullptr) {
+        this->left_vane_select_->publish_state(setting);
+    }
+    this->wantedLeftVane.resetSettings();         // keeps `position` as last command
+    // Give the heatpump time to process before the next polling cycle, like
+    // sendWantedSettings()/sendWantedRunStates() do (issue #32).
+    this->loopCycle.deferCycle();
+}
 
 void CN105Climate::createPacket(uint8_t* packet) {
     prepareSetPacket(packet, PACKET_LEN);

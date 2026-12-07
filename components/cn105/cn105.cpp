@@ -114,6 +114,7 @@ CN105Climate::CN105Climate(uart::UARTComponent* uart, bool lossnay) :
     this->loopCycle.init();
     this->wantedSettings.resetSettings();
     this->wantedRunStates.resetSettings();
+    this->wantedLeftVane.resetSettings();
 #ifndef USE_ESP32
     this->wantedSettingsMutex = false;
 #endif

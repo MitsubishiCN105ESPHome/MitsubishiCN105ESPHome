@@ -16,16 +16,9 @@ void CN105Climate::sendFirstConnectionPacket() {
         uint8_t packet[CONNECT_LEN];
         memcpy(packet, CONNECT, CONNECT_LEN);
         packet[3] = this->profile_->id();
-
-        // Choix du mode de handshake: standard (0x5A) ou installateur (0x5B)
-        packet[1] = (this->installer_mode_effective_) ? 0x5B : 0x5A;
-        // CONNECT a un checksum pré-calculé dans la constante; si on modifie l'octet commande, on doit le recalculer.
         packet[CONNECT_LEN - 1] = checkSum(packet, CONNECT_LEN - 1);
 
-        ESP_LOGI(LOG_CONN_TAG, "Envoi du paquet de connexion en mode %s (0x%02X), profile 0x%02X...",
-            packet[1] == 0x5B ? "Installateur" : "Standard", packet[1], packet[3]);
-
-        // Détails des octets en DEBUG sur le tag de connexion
+        ESP_LOGI(LOG_CONN_TAG, "Sending the connection packet in Standard mode (0x%02X), profile 0x%02X...", packet[1], packet[3]);
         this->hpPacketDebug(packet, CONNECT_LEN, LOG_CONN_TAG);
 
         this->writePacket(packet, CONNECT_LEN, false);      // checkIsActive=false because it's the first packet and we don't have any reply yet
@@ -34,20 +27,9 @@ void CN105Climate::sendFirstConnectionPacket() {
         this->lastConnectRqTimeMs = CUSTOM_MILLIS;
         this->nbHeatpumpConnections_++;
 
-        // we wait for a 10s timeout to check if the hp has replied to connection packet
-        this->set_timeout("checkFirstConnection", 10000, [this]() {
-            if (!this->isHeatpumpConnected()) {
-                ESP_LOGE(LOG_CONN_TAG, "--> Heatpump did not reply: NOT CONNECTED <--");
-                // Fallback automatique: si le mode installateur est demandé mais que la PAC ignore 0x5B,
-                // on retente une fois en mode standard (0x5A) pour préserver la connectivité.
-                if (this->installer_mode_ && this->installer_mode_effective_ && !this->installer_mode_fallback_done_) {
-                    this->installer_mode_effective_ = false;
-                    this->installer_mode_fallback_done_ = true;
-                    ESP_LOGW(LOG_CONN_TAG, "No reply to installer handshake (0x5B). Falling back to standard handshake (0x5A).");
-                }
-                ESP_LOGI(LOG_CONN_TAG, "Reinitializing UART and trying to connect again...");
-                this->reconnectUART();
-            }});
+        // Arms the 0x7A reply timeout (reconnects if the heatpump stays silent) and
+        // drops any stale installer handshake state from a previous attempt.
+        this->handshake_.on_connect_sent();
 
     } else {
         ESP_LOGE(LOG_CONN_TAG, "UART doesn't seem to be connected...");
@@ -56,6 +38,20 @@ void CN105Climate::sendFirstConnectionPacket() {
         CUSTOM_DELAY(750);
     }
 }
+
+void CN105Climate::sendInstallerConnectPacket() {
+    uint8_t packet[INST_CONNECT_LEN];
+    memcpy(packet, INST_CONNECT, INST_CONNECT_LEN);
+    packet[3] = this->profile_->id();
+    packet[INST_CONNECT_LEN - 1] = checkSum(packet, INST_CONNECT_LEN - 1);
+
+    ESP_LOGI(LOG_CONN_TAG, "Standard session established, upgrading with installer handshake (0x%02X), profile 0x%02X...", packet[1], packet[3]);
+    this->hpPacketDebug(packet, INST_CONNECT_LEN, LOG_CONN_TAG);
+
+    this->writePacket(packet, INST_CONNECT_LEN, false);
+    this->lastSend = CUSTOM_MILLIS;
+}
+
 
 // void CN105Climate::statusChanged() {
 //     ESP_LOGD(TAG, "hpStatusChanged ->");
@@ -94,7 +90,7 @@ void CN105Climate::prepareSetPacket(uint8_t* packet, int length) {
     }
 }
 
-void CN105Climate::writePacket(uint8_t* packet, int length, bool checkIsActive) {
+bool CN105Climate::writePacket(uint8_t* packet, int length, bool checkIsActive) {
 
     if ((this->isUARTReady_()) &&
         (this->isHeatpumpConnectionActive() || (!checkIsActive))) {
@@ -108,32 +104,15 @@ void CN105Climate::writePacket(uint8_t* packet, int length, bool checkIsActive) 
 
         // Prevent sending wantedSettings too soon after writing for example the remote temperature update packet
         this->lastSend = CUSTOM_MILLIS;
-
-    } else {
-        ESP_LOGW(TAG, "could not write as asked, because UART is not connected");
-        this->reconnectUART();
-        ESP_LOGW(TAG, "delaying packet writing because we need to reconnect first...");
-        if (length > PACKET_LEN) {
-            ESP_LOGE(TAG, "Packet length %d exceeds PACKET_LEN %d, dropping.", length, PACKET_LEN);
-            return;
-        }
-        memcpy(this->pending_packet_, packet, static_cast<size_t>(length));
-        this->pending_packet_len_ = length;
-        this->pending_check_is_active_ = checkIsActive;
-        this->has_pending_packet_ = true;
-        this->set_timeout("write", 4000, [this]() { this->try_write_pending_packet(); });
+        return true;
     }
-}
 
-void CN105Climate::try_write_pending_packet() {
-    if (!this->has_pending_packet_) return;
-    if (!this->isUARTReady_()) {
-        this->reconnectUART();
-        this->set_timeout("write", 2000, [this]() { this->try_write_pending_packet(); });
-        return;
-    }
-    this->writePacket(this->pending_packet_, this->pending_packet_len_, this->pending_check_is_active_);
-    this->has_pending_packet_ = false;
+    // Nothing is saved. disconnectUART() releases the bus claim and the reconnect starts a fresh
+    // handshake. The caller keeps its own wanted state queued; it is re-sent from loop() once
+    // the connection is fully established (isHeatpumpConnected()).
+    ESP_LOGW(TAG, "could not write as asked, because UART is not connected: reconnecting");
+    this->reconnectUART();
+    return false;
 }
 
 const char* CN105Climate::getModeSetting() {
@@ -238,9 +217,22 @@ void CN105Climate::sendLeftVane() {
         return;
     }
 
+    // Claim the bus like the other writers (issue #790): the 0x33 SET is answered by a single
+    // ACK that carries no identity, so only one request may wait for a reply at a time. If
+    // another is already outstanding, leave this pending (hasChanged stays true) for loop() to retry.
+    if (!this->bus_gate_.begin(cn105::BusRequestKind::SET_LEFT_VANE, cn105::BusExpectedResponse::ACK, CUSTOM_MILLIS)) {
+        ESP_LOGD(TAG, "Will send left vane later: another request is waiting for its reply");
+        return;
+    }
+
     this->wantedLeftVane.hasBeenSent = true;      // in-flight: block re-entry from loop()
     ESP_LOGI(TAG, "heatpump left vane -> %s", setting);
-    this->writePacket(packet, PACKET_LEN);        // link checked above: writes now
+    if (!this->writePacket(packet, PACKET_LEN)) { // link checked above: writes now
+        ESP_LOGW(TAG, "Left vane not sent, keeping it queued");
+        this->bus_gate_.release();                // nothing left the device; free the bus
+        this->wantedLeftVane.hasBeenSent = false; // allow loop() to retry
+        return;
+    }
 
     // The unit never echoes the left vane, so the select can only reflect the
     // command we just sent.
@@ -269,16 +261,36 @@ void CN105Climate::publishWantedRunStatesStateToHA() {
     this->profile_->apply_wanted_run_states();
 }
 
-
 void CN105Climate::sendWantedSettingsDelegate() {
-    this->wantedSettings.hasBeenSent = true;
+    // Too old to still reflect what the user wants (link was down for a while): drop it.
+    // The age is counted from the end of the debounce: checkPendingWantedSettings() only sends
+    // after debounce_delay_, so a long debounce must not count as time spent queued.
+    // The next poll resyncs the UI because currentSettings is reset on every new session.
+    if (cn105_protocol::is_wanted_settings_expired(static_cast<uint32_t>(this->wantedSettings.lastChange),
+                                                   CUSTOM_MILLIS, WANTED_SETTINGS_MAX_AGE_MS + this->debounce_delay_)) {
+        ESP_LOGW(TAG, "Dropping wantedSettings queued for more than %u ms (+ %u ms debounce)",
+                 (unsigned) WANTED_SETTINGS_MAX_AGE_MS, (unsigned) this->debounce_delay_);
+        this->wantedSettings.resetSettings();
+        this->bus_gate_.release();     // sendWantedSettings() claimed it before calling us
+        this->publish_state();
+        return;
+    }
+
     this->lastSend = CUSTOM_MILLIS;
     ESP_LOGI(TAG, "sending wantedSettings..");
     this->debugSettings("wantedSettings", wantedSettings);
     // and then we send the update packet
     uint8_t packet[PACKET_LEN] = {};
     this->createPacket(packet);
-    this->writePacket(packet, PACKET_LEN);
+
+    if (!this->writePacket(packet, PACKET_LEN)) {
+        // hasChanged stays true, hasBeenSent stays false: checkPendingWantedSettings() sends the
+        // newest wanted state once the connection is back. Nothing was published optimistically.
+        ESP_LOGW(TAG, "wantedSettings not sent, keeping them queued");
+        return;
+    }
+
+    this->wantedSettings.hasBeenSent = true;
     this->hpPacketDebug(packet, 22, "WRITE_SETTINGS");
 
     this->publishWantedSettingsStateToHA();
@@ -288,7 +300,7 @@ void CN105Climate::sendWantedSettingsDelegate() {
 
     // as we've just sent a packet to the heatpump, we let it time for process
     // this might not be necessary but, we give it a try because of issue #32
-    // https://github.com/echavet/MitsubishiCN105ESPHome/issues/32
+    // https://github.com/MitsubishiCN105ESPHome/MitsubishiCN105ESPHome/issues/32
     this->loopCycle.deferCycle();
 }
 
@@ -302,6 +314,11 @@ void CN105Climate::sendWantedSettings() {
         if (CUSTOM_MILLIS - this->lastSend > 300) {        // we don't want to send too many packets
 
             //this->cycleEnded();   // only if we let the cycle be interrupted to send wented settings
+
+            if (!this->bus_gate_.begin(cn105::BusRequestKind::SET_SETTINGS, cn105::BusExpectedResponse::ACK, CUSTOM_MILLIS)) {
+                ESP_LOGD(TAG, "will sendWantedSettings later because another request is waiting for its reply...");
+                return;
+            }
 
 #ifdef USE_ESP32
             std::lock_guard<std::mutex> guard(wantedSettingsMutex);
@@ -336,10 +353,21 @@ void CN105Climate::buildAndSendRequestPacket(int packetType) {
     this->buildAndSendInfoPacket(code);
 }
 
-void CN105Climate::buildAndSendInfoPacket(uint8_t code) {
+bool CN105Climate::buildAndSendInfoPacket(uint8_t code) {
+    // A soft-timeout can fire after a reconnect and continue a dead cycle: never poll
+    // before the handshake has completed.
+    if (!this->isHeatpumpConnected()) {
+        return false;
+    }
+    if (!this->bus_gate_.begin(cn105::BusRequestKind::INFO_REQUEST, cn105::BusExpectedResponse::DATA,
+                               CUSTOM_MILLIS, cn105::BusGate::kReplyTimeoutMs, code)) {
+        ESP_LOGW(TAG, "Not sending info request 0x%02X: another request is waiting for its reply", code);
+        return false;
+    }
     uint8_t packet[PACKET_LEN] = {};
     createInfoPacket(packet, code);
-    this->writePacket(packet, PACKET_LEN);
+    // false -> lambda ends the cycle
+    return this->writePacket(packet, PACKET_LEN);
 }
 
 void CN105Climate::buildAndSendRequestsInfoPackets() {
@@ -407,6 +435,12 @@ void CN105Climate::sendRemoteTemperaturePacket() {
         return;
     }
 
+    if (!this->bus_gate_.begin(cn105::BusRequestKind::SET_REMOTE_TEMPERATURE, cn105::BusExpectedResponse::ACK, now)) {
+        ESP_LOGW(LOG_REMOTE_TEMP, "Not sending remote temperature: another request is waiting for its reply");
+        shouldSendExternalTemperature_ = true;
+        return;
+    }
+
     // Reset debounce skip counter on successful send
     this->remote_temp_debounce_skip_count_ = 0;
 
@@ -421,7 +455,11 @@ void CN105Climate::sendRemoteTemperaturePacket() {
 
     ESP_LOGD(LOG_REMOTE_TEMP, "Sending remote temperature packet... -> %.1f%s",
         this->remoteTemperature_, temp_changed ? " (changed)" : " (keep-alive)");
-    writePacket(packet, PACKET_LEN);
+    if (!writePacket(packet, PACKET_LEN)) {
+        ESP_LOGW(LOG_REMOTE_TEMP, "Not sending remote temperature, keeping them queued");
+        shouldSendExternalTemperature_ = true;
+        return;
+    }
 
     // Update debounce tracking
     this->last_remote_temp_send_ms_ = now;
@@ -429,6 +467,10 @@ void CN105Climate::sendRemoteTemperaturePacket() {
 }
 
 void CN105Climate::sendRemoteTemperature() {
+    // The flag stays set while another request is waiting, so the send is retried.
+    if (!this->bus_gate_.is_idle(CUSTOM_MILLIS)) {
+        return;
+    }
     this->shouldSendExternalTemperature_ = false;
 
     // Send the packet
@@ -441,6 +483,11 @@ void CN105Climate::sendWantedRunStates() {
         return;
     }
 
+    if (!this->bus_gate_.begin(cn105::BusRequestKind::SET_RUN_STATES, cn105::BusExpectedResponse::ACK, CUSTOM_MILLIS)) {
+        ESP_LOGD(LOG_SET_RUN_STATE, "Will send run states later: another request is waiting for its reply");
+        return;
+    }
+
     uint8_t packet[PACKET_LEN] = {};
 
     prepareSetPacket(packet, PACKET_LEN);
@@ -450,10 +497,60 @@ void CN105Climate::sendWantedRunStates() {
     uint8_t chkSum = checkSum(packet, 21);
     packet[21] = chkSum;
     ESP_LOGD(LOG_SET_RUN_STATE, "Sending set run state package (0x08)");
-    writePacket(packet, PACKET_LEN);
+    if (!writePacket(packet, PACKET_LEN)) {
+        ESP_LOGW(LOG_SET_RUN_STATE, "Run states not sent, keeping them queued");
+        // hasChanged stays true -> retried by loop()
+        return;
+    }
 
     this->publishWantedRunStatesStateToHA();
-
     this->wantedRunStates.resetSettings();
     this->loopCycle.deferCycle();
+}
+
+void CN105Climate::handleHeatpumpAck() {
+    const std::optional<cn105::BusRequestKind> completed_kind = this->bus_gate_.complete(cn105::BusResponse::ACK, CUSTOM_MILLIS);
+    if (!completed_kind.has_value()) {
+        ESP_LOGD(LOG_ACK, "Ignoring ack: no request is waiting for it");
+        return;
+    }
+    switch (*completed_kind) {
+    case cn105::BusRequestKind::SET_FUNCTIONS_PART1:
+        this->sendSecondFunctionsPacket();
+        break;
+    case cn105::BusRequestKind::SET_FUNCTIONS_PART2:
+        ESP_LOGD(TAG, "setFunctions complete");
+        this->isGetFunctions_ = true;
+        break;
+    default:
+        this->updateSuccess();
+        break;
+    }
+}
+
+void CN105Climate::sendSecondFunctionsPacket() {
+    // Claim the bus now and hold it through the gap, so no poll or settings write can start in it.
+    if (!this->bus_gate_.begin(cn105::BusRequestKind::SET_FUNCTIONS_PART2, cn105::BusExpectedResponse::ACK, CUSTOM_MILLIS)) {
+        ESP_LOGW(TAG, "setFunctions part 2 not sent: another request is waiting for its reply, re-reading functions");
+        this->isGetFunctions_ = true;
+        return;
+    }
+    // Let the line go idle after the part 1 ACK before writing (same gap as the poll cycle,
+    // see RequestScheduler::RESPONSE_GAP_MS): a unit can miss a write that follows its ACK at once.
+    static const char* const kFunctionsPart2Timer = "functions_part2";
+    this->set_timeout(kFunctionsPart2Timer, RequestScheduler::RESPONSE_GAP_MS, [this]() {
+        // A reconnect during the gap released the claim (disconnectUART): the session this
+        // part 1 belonged to is gone, and part 2 must not reach a unit that never saw part 1.
+        if (!this->isHeatpumpConnected() ||
+            this->bus_gate_.outstanding_kind() != cn105::BusRequestKind::SET_FUNCTIONS_PART2) {
+            ESP_LOGW(TAG, "setFunctions part 2 dropped: link was reset after part 1, re-reading functions");
+            this->isGetFunctions_ = true;
+            return;
+        }
+        ESP_LOGD(TAG, "sending a setFunctions packet part 2");
+        if (!this->writePacket(this->functions_second_packet_, PACKET_LEN)) {
+            // Part 1 was already acknowledged: the unit may hold a half-applied write. Re-read it.
+            this->isGetFunctions_ = true;
+        }
+    });
 }

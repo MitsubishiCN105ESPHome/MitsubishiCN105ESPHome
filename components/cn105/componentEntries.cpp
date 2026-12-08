@@ -106,6 +106,8 @@ void CN105Climate::loop() {
 
                         // Invalidate the dead cycle's pending gap timer (after reading `stalled`)
                         this->scheduler_.reset_pending();
+                        // ...and a restore check still in flight must not resume that dead cycle
+                        this->functions_restore_resumes_cycle_ = false;
 
                         // A timed-out cycle never reaches terminateCycle(), the only other place the remote
                         // temperature is sent. Without this, a unit that keeps missing a request keeps the
@@ -212,10 +214,21 @@ void CN105Climate::checkBusTimeout() {
         return;
     }
     switch (*expired_kind) {
+    case cn105::BusRequestKind::FUNCTIONS_SAVE_POWER:
+        // the settings read before a write got no reply: the power could not be saved, nothing was written
+        ESP_LOGW(TAG, "No settings reply before setFunctions: aborted, trying again next cycle");
+        this->functions_snapshot_.discard();
+        this->isSetFunctions_ = true;
+        break;
     case cn105::BusRequestKind::SET_FUNCTIONS_PART1:
     case cn105::BusRequestKind::SET_FUNCTIONS_PART2:
-        ESP_LOGW(TAG, "No ack for setFunctions, re-reading settings");
-        this->isGetFunctions_ = true;
+        // the unit may have acted on a packet whose ack was lost: the power goes back on all the same
+        ESP_LOGW(TAG, "No ack for setFunctions: restoring the power, trying again next cycle");
+        this->abortFunctionsWrite();
+        break;
+    case cn105::BusRequestKind::FUNCTIONS_RESTORE_POWER:
+        ESP_LOGW(TAG, "No ack for the functions power restore, unit may be left in unpowered state");
+        this->finishFunctionsRestore();
         break;
     default:
         ESP_LOGW(TAG, "No heat pump reply to request (kind %u)", static_cast<unsigned>(*expired_kind));

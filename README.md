@@ -259,7 +259,7 @@ Handshake replies that do not answer the pending CONNECT (a `0x7A` after `0x5B`,
 > [!NOTE]
 > **Behaviour change for existing `installer_mode` users.** Earlier versions sent `0x5B` *instead of* `0x5A`, and went back to `0x5A` if the unit did not answer within 10 s. The component now always sends `0x5A` first and uses `0x5B` only as an upgrade, with a 5 s fallback. A unit that ignores `0x5B` therefore ends up on a working standard session without a reconnect. It is not yet documented which units need `0x5B` to follow `0x5A` rather than replace it. If `installer_mode` worked for you before and no longer does, please open an issue with your model and the `CN105_CONN` logs (set `CN105_CONN: DEBUG`).
 
-`restore_state_after_functions` protects against units that power themselves off after a Function Settings read or write (`hardware_settings`, or the functions get/set buttons). The component saves the unit's power state before the access and, if the unit turns off within 5 s (plus one `update_interval`) of the read finishing, queues a command to switch it back on. Default is `false`; set it to `true` to enable. **It cannot tell a remote OFF from the OFF caused by a functions access**, so when enabled it can turn back on a unit you just switched off with the IR remote. See [Restoring the unit state after a functions access](#restoring-the-unit-state-after-a-functions-access).
+`restore_state_after_functions` protects against units that power themselves off after a Function Settings read or write (`hardware_settings`, or the functions get/set buttons). When it is enabled, the component reads the unit's settings right before the access and remembers whether the unit was **on**. Right after the last functions packet, if the unit was on, it sends a power-on command. A unit that was off is left off. There is no check afterwards: the access is assumed to have switched the unit off. Default is `false`; set it to `true` to enable. See [Restoring the unit state after a functions access](#restoring-the-unit-state-after-a-functions-access).
 
 `fahrenheit_compatibility` improves compatibility with HomeAssistant installations using Fahrenheit units. Mitsubishi uses a custom lookup table to convert F to C which doesn't correspond to the actual math in all cases. This can result in external thermostats and HomeAssistant "disagreeing" on what the current setpoint is. Setting this value to `standard` (or `alt` for alternative conversion tables) forces the component to use the same lookup tables, resulting in more consistent display of setpoints. For MSZ-A24NA and similar units, use `msz_a24na` to use the MSZ-A24NA Fahrenheit-to-Celsius table. Recommended for Fahrenheit users. (See https://github.com/MitsubishiCN105ESPHome/MitsubishiCN105ESPHome/pull/298.)
 
@@ -294,7 +294,7 @@ climate:
     connection_bootstrap_delay: 30s
     # Optional: use extended CONNECT handshake (0x5B) for installer/service privileges
     installer_mode: false
-    # Re-apply the unit's previous state if a Function Settings read/write switches it off (default: false)
+    # Switch the unit back on after a Function Settings read/write, if it was on before (default: false)
     restore_state_after_functions: false
     # Various optional sensors, not all sensors are supported by all heatpumps
     compressor_frequency_sensor:
@@ -390,7 +390,7 @@ Changes you make while the CN105 link is down or reconnecting are handled as fol
 - **Long `debounce_delay`:** the 30 seconds start after the debounce, so a long `debounce_delay` does not cause changes to be dropped on a healthy link.
 - **Air purifier, night mode, circulator, airflow control:** these stay queued and are not dropped by age. They are sent when the link is back.
 - **Remote temperature:** it is retried until it has been sent. The keep-alive and the timeout fallback described above still apply.
-- **Hardware settings (function codes):** if writing part 1 or part 2 fails, or the unit does not acknowledge it, the write is **not repeated**. The component reads the function settings again so that the entities show what the unit actually holds. This avoids rewriting installer settings blindly after a reconnect, and a half-applied write is visible after the re-read. If a change did not stick, set it again.
+- **Hardware settings (function codes):** if writing part 1 or part 2 fails, or the unit does not acknowledge it, the write is tried again on the next cycle (with `restore_state_after_functions` on, the unit is first switched back on if it was on). After a successful write, the function settings are read again so that the entities show what the unit actually holds. If a function read gets no reply, it is tried again on the next cycle, up to three failures in a row.
 
 #### Logger granularity
 
@@ -1151,23 +1151,30 @@ These Mitsubishi resources document the function setting codes for various equip
 
 ### Restoring the unit state after a functions access
 
-Reading or writing Function Settings can make some units power themselves off. The `restore_state_after_functions` option (default `false`) detects this and puts the unit back.
+Reading or writing Function Settings can make some units power themselves off. The `restore_state_after_functions` option (default `false`) switches the unit back on if it was on before the access.
 
-> [!WARNING]
-> **This option cannot tell a remote OFF from the OFF caused by a functions access (the one it is meant to restore).** If you switch the unit off with the IR remote inside the restore window, the component turns it back on.
+```text
+read  (in the poll cycle):  0x02 -> 0x20 -> 0x22 -> power-on (if it was on) -> rest of the cycle
+write:                      0x02 -> part 1 -> part 2 -> power-on (if it was on)
+```
 
-- **When the state is saved:** just before the functions read (`0x20`) starts, or before a functions write. A write followed by its read-back keeps the state saved before the write.
-- **What is saved:** the unit's power state, as last reported by the unit. Nothing is saved until the unit has reported its power at least once.
-- **When it restores:** only if the unit was **on** before the access and reports **off** within 5 s plus one `update_interval` after the read finishes (second functions packet, `0x22`). The window opens even when the unit's functions payload is all zeros.
-- **What is re-sent:** power ON only. Mode, setpoint, fan and vanes are not touched, so a change made with the IR remote in the meantime is kept. It goes out as a normal queued command, and a warning is logged: `Unit was powered off by the functions access, switching it back on`.
+- **When the power is saved:** every settings read (`0x02`) saves the power it reported, so the save always comes from the settings read sent immediately before the access: right before `0x20` in a poll cycle, or at the start of a write. Nothing is saved when the unit did not report its power.
+- **Which packets are guarded:** with the option on, no functions packet (`0x20`/`0x22` for a read, `0x1F`/`0x21` for a write) is sent unless the immediately previous settings read succeeded and its saved power is still current. Sending another settings read, a settings write sent outside the cycle, a change you make from Home Assistant, a power recovery or a link reset all make the saved power stale, so the next access needs a fresh settings read. A read is skipped for that cycle. A write is not started and is tried again on the next cycle.
+- **When it restores:** right after the last functions packet is answered (`0x22` for a read, part 2 for a write). There is no second settings read: the access is assumed to have switched the unit off. A power-on for a unit that is already on does nothing. A unit that was **off** before the access stays off. During a read, the poll cycle waits for the power-on to be acknowledged (it resumes by itself after 3 s at most, so it cannot stall).
+- **What is re-sent:** power ON only. Mode, setpoint, fan and vanes are not touched, so a change made with the IR remote in the meantime is kept. It is written immediately as its own settings packet, like the functions packets, and is never queued as a pending change. A warning is logged: `Functions access done, switching the unit back on`.
+- **When something fails:** any failure in the sequence still sends the power back, then the read or write is tried again on the next cycle:
+  - a function read (`0x20`/`0x22`) gets no reply within 1 s: the read is abandoned, the power is restored, and it is retried (three failures in a row disable that read, as before)
+  - part 1 or part 2 of a write gets no acknowledgement, or cannot be written
+  - if the **save** fails (no reply to the settings read, or no power reported), a write is aborted before anything is sent to the unit, and tried again on the next cycle
 - **When the saved state is discarded without restoring:**
-  - the unit was already off before the access
+  - the unit was off before the access
   - you change anything from Home Assistant (an explicit user change always wins), or a command is already pending
-  - the read does not finish within 10 s
-  - the window (5 s plus one `update_interval`) ends with the unit still on
+  - the access is not finished within 10 s
+  - the link is reset (the connection is rebuilt from scratch). Nothing is queued, so nothing is sent into the new session
+- **With the option off:** no power is saved or restored, and the guards above do not apply. The function reads still run right after the settings read in each cycle, with the same 1 s timeout and retry.
 - **Limitations:**
+  - the restore is not queued and not retried. Writes on the bus are strictly sequential (send, wait for the reply or timeout, send the next), so the bus is always free when the restore is due. If it ever is not, that is a sequencing bug: an error starting with `BUG:` is logged (`... unit may be left powered off`) and nothing is sent. See the bus discipline notes in `components/cn105/bus_gate.h` before changing a sender.
   - it only restores the *power-off* case. Other side effects of a functions access are not corrected.
-  - a second functions access within 10 s of the first keeps the state saved by the first, even if the unit was changed in between.
   - it has no effect when no functions access happens (no `hardware_settings`, and the get/set buttons are never pressed).
 
 To turn it on:

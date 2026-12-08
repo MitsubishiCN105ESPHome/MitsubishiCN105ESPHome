@@ -128,7 +128,7 @@ void CN105Climate::finalizeControlIfUpdated(bool updated) {
         return;
     }
     // an explicit user change always wins
-    this->discardFunctionsSnapshot();
+    this->functions_snapshot_.discard();
     ESP_LOGD(LOG_ACTION_EVT_TAG, "clim.control() -> User changed something...");
     logCheckWantedSettingsMutex(this->wantedSettings);
     this->wantedSettings.hasChanged = true;

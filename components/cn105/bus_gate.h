@@ -11,6 +11,31 @@
 /// lost: late replies are not handled. Measured heat pump replies take 214 to 224 ms against
 /// a 2000 ms timeout.
 ///
+/// BUS DISCIPLINE (read this before changing any sender, sequence or handler)
+///
+/// Writes are strictly sequential, and every step is:
+///
+///     claim the bus -> write the packet -> wait for its reply or its timeout -> next packet
+///
+/// - Who writes: the poll cycle (the RequestScheduler sends one request, then the next one when its
+///   reply or soft timeout arrives), or loop() when no cycle is running (pending settings, run states,
+///   functions write). loop() only starts a write when `!isCycleRunning() && bus_idle`. The remote
+///   temperature is sent at the end of a cycle, or after a cycle timeout. The handshake packets are
+///   the only writes that do not claim the bus: they run before a session exists.
+///   (The scheduler claims for its next request only after RESPONSE_GAP_MS, so the bus is idle during
+///   that gap. This is safe only because nothing else writes while a cycle is running.)
+/// - A handler that reacts to a reply, a soft timeout or a bus timeout and wants to write next must
+///   claim the bus IN THE SAME CALL, before returning to the loop. Nothing else can run in between,
+///   so the claim cannot fail. Do not claim from a later callback or timer: the bus is idle in between
+///   and something else may take it. Claim first, then wait out the idle gap (RESPONSE_GAP_MS), then
+///   write, as the functions sequence does.
+/// - A reply that arrives after its request timed out is never handled (complete() returns nothing
+///   and the reply is dropped), and a timeout is long enough that no reply to a previous packet is
+///   still on its way when the next one is sent. So there is never more than one request in flight.
+/// - Consequence: a claim that fails where this sequencing says it cannot (the functions power
+///   restore, the next part of a functions write) is a sequencing bug, not a condition to queue and
+///   retry later. Log it loudly and fix the sequence.
+///
 /// Nothing here depends on ESPHome. Time is passed in, and unsigned subtraction keeps
 /// every age correct across millis() rollover.
 
@@ -27,6 +52,8 @@ enum class BusRequestKind : uint8_t {
     SET_REMOTE_TEMPERATURE,
     SET_FUNCTIONS_PART1,
     SET_FUNCTIONS_PART2,
+    FUNCTIONS_SAVE_POWER,
+    FUNCTIONS_RESTORE_POWER,
 };
 
 enum class BusExpectedResponse : uint8_t {

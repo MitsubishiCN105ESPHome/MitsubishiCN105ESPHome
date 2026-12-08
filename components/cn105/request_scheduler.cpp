@@ -30,6 +30,8 @@ void RequestScheduler::clear_requests() {
     requests_.clear();
     current_request_index_ = -1;
     ++session_;
+    held_ = false;
+    ++hold_token_;
 }
 
 void RequestScheduler::disable_request(uint8_t code) {
@@ -117,6 +119,12 @@ void RequestScheduler::send_request(uint8_t code, CN105Climate* context) {
                         }
                         if (this->abandon_callback_) {
                             this->abandon_callback_();
+                        }
+                        // A request can take the cycle over after a timeout too: a lost reply must not
+                        // skip what the reply would have started (the functions power restore).
+                        if (r.onTimeout && ctx && r.onTimeout(*ctx, r.disabled) &&
+                            this->hold_cycle_(code_copy, r.hold_timeout_ms)) {
+                            break;
                         }
                         this->send_next_after(code_copy, ctx);
                         break;
@@ -231,20 +239,58 @@ bool RequestScheduler::process_response(uint8_t code, CN105Climate* context) {
     }
 
     mark_response_seen(code, context);
+    // A request can take the cycle over (the functions power restore): nothing is sent until the
+    // owner calls resume_after(), or the hold times out.
+    if (managed_request->holdNext && context && managed_request->holdNext(*context) &&
+        hold_cycle_(code, managed_request->hold_timeout_ms)) {
+        return true;
+    }
+    schedule_next_(code, context);
+    return true;
+}
+
+bool RequestScheduler::hold_cycle_(uint8_t code, uint32_t timeout_ms) {
+    // Without a timer the hold could not be bounded: never hold then.
+    if (!timeout_callback_) {
+        return false;
+    }
+    held_ = true;
+    const uint32_t token = ++hold_token_;
+    const uint32_t session = session_;
+    timeout_callback_(hold_timeout_name_, timeout_ms, [this, code, token, session, timeout_ms]() {
+        // resumed, reset by a link drop or replaced by a later hold: nothing to do
+        if (session != this->session_ || !this->held_ || token != this->hold_token_) return;
+        this->held_ = false;
+        ++this->hold_token_;
+        ESP_LOGW(LOG_CYCLE_TAG, "Held cycle was not resumed within %" PRIu32 " ms, carrying on", timeout_ms);
+        this->send_next_after(code);
+    });
+    return true;
+}
+
+void RequestScheduler::resume_after(uint8_t previous_code, CN105Climate* context) {
+    if (!held_) {
+        return;  // not held (anymore): the hold timed out, was reset, or this is a duplicate call
+    }
+    held_ = false;
+    ++hold_token_;  // the hold timer is stale from now on
+    schedule_next_(previous_code, context);
+}
+
+void RequestScheduler::schedule_next_(uint8_t previous_code, CN105Climate* context) {
     // Let the line go idle before the next write (see RESPONSE_GAP_MS). send_next_after()
     // also ends the cycle, and ending it can write the remote temperature packet.
     if (timeout_callback_) {
         // A link drop (reset_pending) or clear_requests() during the gap makes this timer stale:
         // it must not continue the dead cycle or fork the new session's.
         const uint32_t session = session_;
-        timeout_callback_(next_timeout_name_, RESPONSE_GAP_MS, [this, code, session]() {
+        timeout_callback_(next_timeout_name_, RESPONSE_GAP_MS, [this, previous_code, session]() {
             if (session != this->session_) return;
-            this->send_next_after(code);
+            this->send_next_after(previous_code);
         });
     } else {
-        send_next_after(code, context);
+        send_next_after(previous_code, context);
     }
-    return true;
 }
 
 const InfoRequest* RequestScheduler::awaiting_request() const {
@@ -261,6 +307,8 @@ void RequestScheduler::reset_pending() {
     }
     current_request_index_ = -1;
     ++session_;
+    held_ = false;
+    ++hold_token_;
 }
 
 void RequestScheduler::loop() {

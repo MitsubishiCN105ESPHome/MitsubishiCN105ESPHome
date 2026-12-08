@@ -138,11 +138,17 @@ static const uint8_t FUNCTIONS_GET_PART1 = 0x20;
 static const uint8_t FUNCTIONS_SET_PART2 = 0x21;
 static const uint8_t FUNCTIONS_GET_PART2 = 0x22;
 
-// After a functions read/write the unit may power itself off. The state saved beforehand is
-// restored if the unit reports a different power state within this window after the read.
-static const uint32_t FUNCTIONS_RESTORE_WINDOW_MS = 5000;
-// A saved state whose functions read never completed is discarded after this long.
+// A functions access (read or write) can make the unit power itself off. When
+// restore_state_after_functions is on, the power is saved from the 0x02 read right before the
+// access and sent back right after the last functions packet (or after any failure in the sequence).
+// A saved state that was never restored is dropped after this long.
 static const uint32_t FUNCTIONS_SNAPSHOT_MAX_AGE_MS = 10000;
+// Soft timeout of the functions reads (0x20/0x22): a unit that does not answer must not stall the
+// cycle until the cycle timeout.
+static const uint32_t FUNCTIONS_READ_SOFT_TIMEOUT_MS = 1000;
+// A poll cycle held for the power restore resumes by itself after this long. It exceeds the bus reply
+// timeout (2000 ms), so a lost ack is handled by the bus first and this is only the last resort.
+static const uint32_t FUNCTIONS_HOLD_TIMEOUT_MS = 3000;
 
 const uint8_t ESPMHP_MIN_TEMPERATURE = 16;
 const uint8_t ESPMHP_MAX_TEMPERATURE = 26;

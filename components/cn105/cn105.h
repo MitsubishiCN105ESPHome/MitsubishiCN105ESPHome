@@ -31,6 +31,7 @@
 #include "connect_handshake.h"
 #include "bus_gate.h"
 #include "functions_restore.h"
+#include "functions_sequence.h"
 #include <esphome/components/sensor/sensor.h>
 #include <esphome/components/button/button.h>
 #include <esphome/components/binary_sensor/binary_sensor.h>
@@ -403,7 +404,9 @@ namespace esphome {
         int lookupByteMapIndex(const int valuesMap[], int len, int lookupValue, const char* debugInfo = "");
 
         // Returns true when the bytes were written. On false the link has been reset
-        // (reconnectUART) and the bus claim released; the CALLER keeps its own intent queued.
+        // (reconnectUART) and the bus claim released; the CALLER keeps its own intent queued,
+        // except for steps of a functions sequence (power restore included) which are never queued:
+        // the sequence is tried again as a whole on the next cycle.
         bool writePacket(uint8_t* packet, int length, bool checkIsActive = true);
         void prepareInfoPacket(uint8_t* packet, int length);
         void prepareSetPacket(uint8_t* packet, int length);
@@ -527,18 +530,41 @@ namespace esphome {
         void save_setpoint_state_();
         // Records the one request that is waiting for a heat pump reply. Every sender claims it
         // before writing and every reply is matched against it (see bus_gate.h).
+        // WRITES ARE SEQUENTIAL: claim -> write -> wait for reply or timeout -> next packet, in the cycle or,
+        // when no cycle runs, in loop(). A handler that writes next claims the bus in the same call that
+        // handled the previous reply/timeout, so that claim cannot fail (no queue, no retry). Read the
+        // BUS DISCIPLINE section of bus_gate.h before adding a sender or changing a sequence.
         cn105::BusGate bus_gate_;
+        uint8_t functions_first_packet_[PACKET_LEN] = {};
         uint8_t functions_second_packet_[PACKET_LEN] = {};
         void handleHeatpumpAck();
+        void sendFirstFunctionsPacket();
         void sendSecondFunctionsPacket();
+        void sendFunctionsSettingsSavePower();
         void checkBusTimeout();
 
-        // Restore the unit's state after a functions read/write (it can power the unit off)
-        // Decisions live in cn105::FunctionsSnapshot (functions_restore.h)
+        // Put the unit's power back after a functions read/write (it can power the unit off).
+        // Everything below does nothing unless restore_state_after_functions is on.
+        // Decisions live in cn105::FunctionsSnapshot (functions_restore.h); the bus layout of the
+        // read and write sequences lives in functions_sequence.h.
+        //   read:  0x02 (save) -> 0x20 -> 0x22 -> power-on write -> rest of the cycle
+        //   write: 0x02 (save) -> part 1 -> part 2 -> power-on write
+        // Any failure in between restores the power too; a failed read/write is retried next cycle,
+        // a failed save aborts the sequence.
         cn105::FunctionsSnapshot functions_snapshot_;
-        void captureStateBeforeFunctions();
-        void openFunctionsRestoreWindow();
-        void discardFunctionsSnapshot();
-        void restoreStateAfterFunctions(const heatpumpSettings& received);
+        // The restore was started from the cycle (a read): its ack resumes the cycle.
+        bool functions_restore_resumes_cycle_ = false;
+        // Send the saved power right away.
+        // @return true when a power-on write was started (its ack calls finishFunctionsRestore());
+        //         false when there is nothing to restore (nothing saved, was off, option off)
+        bool beginFunctionsRestore(bool resumeCycle);
+        void finishFunctionsRestore();
+        // End of a write sequence: restore the power, then read the functions back
+        void completeFunctionsWrite();
+        // A failure in a write sequence: restore the power and try the write again next cycle
+        void abortFunctionsWrite();
+        // Write a settings packet that sets the power and nothing else, right now (not queued)
+        void writeFunctionsPowerRestore(const char* power);
+        void onFunctionsSavePowerReply();
     };
 }

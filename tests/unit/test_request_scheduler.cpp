@@ -17,6 +17,9 @@
 #include <vector>
 #include "request_scheduler.h"
 #include "bus_gate.h"
+#include "functions_restore.h"
+#include "functions_sequence.h"
+#include <algorithm>
 
 namespace esphome {
 class CN105Climate {};
@@ -672,4 +675,764 @@ TEST(RequestSchedulerWithGate, DeadSessionLeftoversDoNotDisturbTheNewSession) {
 
     EXPECT_TRUE(harness.deliver(kSettingsCode));                  // the new session proceeds normally
     EXPECT_EQ(harness.sentCodes.back(), kStandbyCode);
+}
+
+// ════════════════════════════════════════════════════════════════
+// A request that holds the cycle (InfoRequest::holdNext / resume_after)
+// ════════════════════════════════════════════════════════════════
+
+namespace {
+
+constexpr const char* kHoldTimer = "info_hold_timeout";
+using TimerFn = std::function<void(const std::string&, uint32_t, std::function<void()>)>;
+
+struct HoldRig {
+    CN105Climate climate;
+    FakeTimers timers;
+    std::vector<uint8_t> sent;
+    bool hold = true;              // verdict of holdNext (after a reply)
+    bool holdOnTimeout = true;     // verdict of onTimeout (after a soft timeout)
+    int timeoutCalls = 0;
+    bool lastDisabledArg = false;
+    int terminated = 0;
+    RequestScheduler scheduler;
+
+    explicit HoldRig(uint32_t softTimeoutMs = 0, bool withTimers = true, uint32_t holdTimeoutMs = 2500)
+        : scheduler(
+            [this](uint8_t code) { this->sent.push_back(code); return true; },
+            withTimers ? TimerFn([this](const std::string& name, uint32_t delayMs, std::function<void()> cb) {
+                this->timers.set(name, delayMs, std::move(cb));
+            }) : TimerFn(nullptr),
+            [this]() { ++this->terminated; },
+            [this]() -> CN105Climate* { return &this->climate; }) {
+        fakeClockMs = 1000;
+        InfoRequest holder("holder", "Holder", 0x22, 3, softTimeoutMs);
+        holder.holdNext = [this](CN105Climate&) { return this->hold; };
+        holder.onTimeout = [this](CN105Climate&, bool disabled) {
+            ++this->timeoutCalls;
+            this->lastDisabledArg = disabled;
+            return this->holdOnTimeout;
+        };
+        holder.hold_timeout_ms = holdTimeoutMs;
+        this->scheduler.register_request(holder);
+        InfoRequest next("next", "Next", kRoomCode, 3, 0);
+        this->scheduler.register_request(next);
+    }
+
+    static constexpr uint8_t kRoomCode = 0x03;
+};
+
+}  // namespace
+
+TEST(RequestSchedulerHold, HoldingRequestStopsTheCycleUntilResumed) {
+    HoldRig rig;
+    rig.scheduler.send_next_after(0x00);
+    ASSERT_TRUE(rig.scheduler.process_response(0x22));
+
+    EXPECT_TRUE(rig.scheduler.is_held());
+    EXPECT_EQ(rig.timers.find(kNextAfterResponseTimer), nullptr) << "a held cycle must not arm the next send";
+    rig.timers.advance(1000);
+    EXPECT_EQ(rig.sent, (std::vector<uint8_t>{0x22}));
+    EXPECT_EQ(rig.terminated, 0);
+
+    rig.scheduler.resume_after(0x22);
+    EXPECT_FALSE(rig.scheduler.is_held());
+    rig.timers.advance(kResponseGapMs - 1);
+    EXPECT_EQ(rig.sent, (std::vector<uint8_t>{0x22}));    // the idle gap still applies
+    rig.timers.advance(1);
+    EXPECT_EQ(rig.sent, (std::vector<uint8_t>{0x22, 0x03}));
+}
+
+TEST(RequestSchedulerHold, NotHoldingContinuesAsBefore) {
+    HoldRig rig;
+    rig.hold = false;
+    rig.scheduler.send_next_after(0x00);
+    ASSERT_TRUE(rig.scheduler.process_response(0x22));
+    EXPECT_FALSE(rig.scheduler.is_held());
+    rig.timers.advance(kResponseGapMs);
+    EXPECT_EQ(rig.sent, (std::vector<uint8_t>{0x22, 0x03}));
+}
+
+// --- a hold can never stall the cycle ---
+
+TEST(RequestSchedulerHold, EveryHoldArmsATimeout) {
+    HoldRig rig(/*softTimeoutMs=*/0, /*withTimers=*/true, /*holdTimeoutMs=*/2500);
+    rig.scheduler.send_next_after(0x00);
+    ASSERT_TRUE(rig.scheduler.process_response(0x22));
+    const auto* timer = rig.timers.find(kHoldTimer);
+    ASSERT_NE(timer, nullptr) << "a hold without a timeout could stall the cycle";
+    EXPECT_EQ(timer->delayMs, 2500u);
+}
+
+TEST(RequestSchedulerHold, HoldThatIsNeverResumedTimesOutAndTheCycleCarriesOn) {
+    HoldRig rig(0, true, 2500);
+    rig.scheduler.send_next_after(0x00);
+    ASSERT_TRUE(rig.scheduler.process_response(0x22));
+
+    rig.timers.advance(2499);
+    EXPECT_EQ(rig.sent, (std::vector<uint8_t>{0x22}));
+    EXPECT_TRUE(rig.scheduler.is_held());
+    rig.timers.advance(1);
+    EXPECT_FALSE(rig.scheduler.is_held());
+    EXPECT_EQ(rig.sent, (std::vector<uint8_t>{0x22, 0x03}));
+}
+
+TEST(RequestSchedulerHold, ResumingBeforeTheTimeoutCancelsIt) {
+    HoldRig rig(0, true, 2500);
+    rig.scheduler.send_next_after(0x00);
+    ASSERT_TRUE(rig.scheduler.process_response(0x22));
+    rig.scheduler.resume_after(0x22);
+    rig.timers.advance(kResponseGapMs);
+    ASSERT_EQ(rig.sent, (std::vector<uint8_t>{0x22, 0x03}));
+
+    rig.timers.advance(10000);                              // the old hold timer must not fire a second send
+    EXPECT_EQ(rig.sent, (std::vector<uint8_t>{0x22, 0x03}));
+}
+
+TEST(RequestSchedulerHold, ResumeAfterTheHoldTimedOutDoesNothing) {
+    HoldRig rig(0, true, 2500);
+    rig.scheduler.send_next_after(0x00);
+    ASSERT_TRUE(rig.scheduler.process_response(0x22));
+    rig.timers.advance(2500);                               // timed out, cycle carried on with 0x03
+    ASSERT_EQ(rig.sent, (std::vector<uint8_t>{0x22, 0x03}));
+
+    rig.scheduler.resume_after(0x22);                       // the late owner: must not fork the cycle
+    rig.timers.advance(10000);
+    EXPECT_EQ(rig.sent, (std::vector<uint8_t>{0x22, 0x03}));
+}
+
+TEST(RequestSchedulerHold, ResumeWithoutAHoldDoesNothing) {
+    HoldRig rig;
+    rig.hold = false;
+    rig.scheduler.send_next_after(0x00);
+    ASSERT_TRUE(rig.scheduler.process_response(0x22));
+    rig.timers.advance(kResponseGapMs);
+    rig.scheduler.resume_after(0x22);
+    rig.timers.advance(10000);
+    EXPECT_EQ(rig.sent, (std::vector<uint8_t>{0x22, 0x03}));
+}
+
+TEST(RequestSchedulerHold, ALinkResetEndsTheHold) {
+    HoldRig rig(0, true, 2500);
+    rig.scheduler.send_next_after(0x00);
+    ASSERT_TRUE(rig.scheduler.process_response(0x22));
+    rig.scheduler.reset_pending();                          // link dropped while held
+
+    EXPECT_FALSE(rig.scheduler.is_held());
+    rig.scheduler.resume_after(0x22);                       // ignored
+    rig.timers.advance(10000);                              // the dead session's hold timer is stale
+    EXPECT_EQ(rig.sent, (std::vector<uint8_t>{0x22}));
+    EXPECT_EQ(rig.terminated, 0);
+}
+
+TEST(RequestSchedulerHold, ResumeAfterALinkResetIsStale) {
+    HoldRig rig;
+    rig.scheduler.send_next_after(0x00);
+    ASSERT_TRUE(rig.scheduler.process_response(0x22));
+    rig.scheduler.resume_after(0x22);
+    rig.scheduler.reset_pending();                         // link dropped inside the gap
+    rig.timers.advance(kResponseGapMs);
+    EXPECT_EQ(rig.sent, (std::vector<uint8_t>{0x22}));
+    EXPECT_EQ(rig.terminated, 0);
+}
+
+TEST(RequestSchedulerHold, NeverHoldsWithoutATimerToBoundIt) {
+    // No timeout callback: a hold could not be bounded, so the cycle is simply not held.
+    HoldRig rig(0, /*withTimers=*/false);
+    rig.scheduler.send_next_after(0x00);
+    ASSERT_TRUE(rig.scheduler.process_response(0x22));
+    EXPECT_FALSE(rig.scheduler.is_held());
+    EXPECT_EQ(rig.sent, (std::vector<uint8_t>{0x22, 0x03}));
+}
+
+// --- soft timeout of a holding request ---
+
+TEST(RequestSchedulerHold, SoftTimeoutCanHoldTheCycleToo) {
+    HoldRig rig(/*softTimeoutMs=*/500);
+    rig.scheduler.send_next_after(0x00);
+    ASSERT_TRUE(rig.timers.fire(softTimeoutName(0x22)));
+
+    EXPECT_EQ(rig.timeoutCalls, 1);
+    EXPECT_FALSE(rig.lastDisabledArg);
+    EXPECT_TRUE(rig.scheduler.is_held());
+    rig.timers.advance(1000);
+    EXPECT_EQ(rig.sent, (std::vector<uint8_t>{0x22})) << "a lost reply must not skip what the reply would have started";
+
+    rig.scheduler.resume_after(0x22);
+    rig.timers.advance(kResponseGapMs);
+    EXPECT_EQ(rig.sent, (std::vector<uint8_t>{0x22, 0x03}));
+}
+
+TEST(RequestSchedulerHold, HoldAfterASoftTimeoutAlsoTimesOut) {
+    HoldRig rig(500, true, 2500);
+    rig.scheduler.send_next_after(0x00);
+    ASSERT_TRUE(rig.timers.fire(softTimeoutName(0x22)));
+    ASSERT_NE(rig.timers.find(kHoldTimer), nullptr);
+    rig.timers.advance(2500);
+    EXPECT_EQ(rig.sent, (std::vector<uint8_t>{0x22, 0x03}));
+}
+
+TEST(RequestSchedulerHold, SoftTimeoutWithoutHoldContinues) {
+    HoldRig rig(/*softTimeoutMs=*/500);
+    rig.holdOnTimeout = false;
+    rig.scheduler.send_next_after(0x00);
+    ASSERT_TRUE(rig.timers.fire(softTimeoutName(0x22)));
+    EXPECT_EQ(rig.timeoutCalls, 1);
+    EXPECT_EQ(rig.sent, (std::vector<uint8_t>{0x22, 0x03}));
+}
+
+// ════════════════════════════════════════════════════════════════
+// The functions reads in the poll cycle, wired the way CN105Climate wires them
+// ════════════════════════════════════════════════════════════════
+//
+// Uses the production register_functions_reads(), FunctionsSnapshot, BusGate and scheduler.
+// The harness only supplies what CN105Climate supplies: the send callback (buildAndSendInfoPacket),
+// the reply routing (getDataFromResponsePacket / handleHeatpumpAck) and the power restore
+// (beginFunctionsRestore / finishFunctionsRestore).
+
+namespace {
+
+using esphome::cn105::FunctionsReadHooks;
+using esphome::cn105::FunctionsSnapshot;
+namespace functions_claim = esphome::cn105::functions_claim;
+
+constexpr uint8_t kPart1Code = 0x20;
+constexpr uint8_t kPart2Code = 0x22;
+constexpr uint8_t kRoomCode = 0x03;
+constexpr const char* kRestoreTimer = "functions_restore";
+
+static_assert(FUNCTIONS_HOLD_TIMEOUT_MS > BusGate::kReplyTimeoutMs,
+              "the hold must outlast the bus reply timeout: a lost ack is the bus's business first");
+
+heatpumpSettings settingsWithPower(const char* power) {
+    heatpumpSettings s{};
+    s.power = power;
+    s.mode = "HEAT";
+    s.temperature = 21.0f;
+    return s;
+}
+
+class FunctionsHarness {
+public:
+    explicit FunctionsHarness(bool functionsEnabled = true, bool restoreOption = true)
+        : scheduler(
+            [this](uint8_t code) {  // mirrors buildAndSendInfoPacket()
+                if (!this->gate.begin(BusRequestKind::INFO_REQUEST, BusExpectedResponse::DATA,
+                                      fakeClockMs, BusGate::kReplyTimeoutMs, code)) {
+                    return false;
+                }
+                esphome::cn105::before_info_request(this->snapshot, code);
+                this->sentCodes.push_back(code);
+                this->sentAtMs.push_back(fakeClockMs);
+                return true;
+            },
+            [this](const std::string& name, uint32_t delayMs, std::function<void()> cb) {
+                this->timers.set(name, delayMs, std::move(cb));
+            },
+            [this]() { ++this->terminateCount; },
+            [this]() -> CN105Climate* { return &this->climate; },
+            [this]() {
+                ++this->abandonCount;
+                if (this->gate.outstanding_kind() == BusRequestKind::INFO_REQUEST) this->gate.release();
+            }) {
+        fakeClockMs = 1000;
+        this->snapshot.set_enabled(restoreOption);
+
+        InfoRequest settings("settings", "Settings", 0x02, 3, 0);
+        settings.onResponse = [this](CN105Climate&) { this->applySettingsReply(); };
+        this->scheduler.register_request(settings);
+
+        FunctionsReadHooks hooks;
+        // mirrors registerHardwareSettingsRequests()
+        hooks.can_read = [this](const CN105Climate&) {
+            return esphome::cn105::can_send_functions_packet(this->snapshot);
+        };
+        hooks.on_part1 = [this](CN105Climate&) { this->respondedCodes.push_back(kPart1Code); };
+        hooks.on_part2 = [this](CN105Climate&) { this->respondedCodes.push_back(kPart2Code); };
+        hooks.hold_after_part2 = [this](CN105Climate&) { return this->beginRestore(); };
+        hooks.on_timeout = [this](CN105Climate&, bool disabled) {
+            if (!disabled) ++this->retryCount;     // isGetFunctions_ = true
+            return this->beginRestore();
+        };
+        esphome::cn105::register_functions_reads(this->scheduler, functionsEnabled, 0, hooks);
+
+        InfoRequest room("room_temp", "Room temperature", kRoomCode, 3, 0);
+        room.onResponse = [this](CN105Climate&) { this->respondedCodes.push_back(kRoomCode); };
+        this->scheduler.register_request(room);
+    }
+
+    void startCycle() { this->scheduler.send_next_after(0x00); }
+
+    // Mirrors heatpumpUpdate() + getSettingsFromResponsePacket(): the reply becomes current, and the power it
+    // reported is saved (nothing is saved when it did not report one, or with the option off).
+    void applySettingsReply() {
+        this->current = this->reported;
+        this->snapshot.capture(this->current, fakeClockMs);
+    }
+
+    // Mirrors an out-of-cycle sendWantedSettingsDelegate(): any settings write makes the save stale.
+    void outOfCycleSettingsWrite() { this->snapshot.discard(); }
+
+    // Mirrors beginFunctionsRestore(true): the saved power goes back right away, no check first.
+    bool beginRestore() {
+        const auto restore = this->snapshot.take_restore(false, fakeClockMs);   // also spends the save
+        if (!restore.restore) return false;
+        if (!esphome::cn105::begin_claim(this->gate, functions_claim::restore_power(), fakeClockMs)) return false;
+        this->timers.set(kRestoreTimer, kResponseGapMs, [this]() {
+            this->restoreWrittenAtMs.push_back(fakeClockMs);   // the power-on settings write
+        });
+        return true;
+    }
+
+    // Mirrors getDataFromResponsePacket().
+    bool deliver(uint8_t code) {
+        const auto kind = this->gate.complete(BusResponse::DATA, fakeClockMs, code);
+        if (!kind.has_value()) return false;
+        const bool handled = this->scheduler.process_response(code);
+        this->timers.advance(kResponseGapMs);
+        return handled;
+    }
+
+    // Mirrors handleHeatpumpAck() for the power restore, then finishFunctionsRestore().
+    bool ackRestore() {
+        const auto kind = this->gate.complete(BusResponse::ACK, fakeClockMs);
+        if (!kind.has_value() || *kind != BusRequestKind::FUNCTIONS_RESTORE_POWER) return false;
+        this->scheduler.resume_after(kPart2Code);
+        this->timers.advance(kResponseGapMs);
+        return true;
+    }
+
+    // Mirrors checkBusTimeout() for a lost ack of the power restore.
+    bool loseRestoreAck() {
+        fakeClockMs += BusGate::kReplyTimeoutMs;
+        const auto kind = this->gate.expire(fakeClockMs);
+        if (!kind.has_value() || *kind != BusRequestKind::FUNCTIONS_RESTORE_POWER) return false;
+        this->scheduler.resume_after(kPart2Code);
+        this->timers.advance(kResponseGapMs);
+        return true;
+    }
+
+    bool fireTimeoutFor(uint8_t code) { return this->timers.fire(softTimeoutName(code)); }
+
+    bool sent(uint8_t code) const {
+        return std::find(this->sentCodes.begin(), this->sentCodes.end(), code) != this->sentCodes.end();
+    }
+
+    int countSent(uint8_t code) const {
+        return static_cast<int>(std::count(this->sentCodes.begin(), this->sentCodes.end(), code));
+    }
+
+    CN105Climate climate;
+    BusGate gate;
+    FunctionsSnapshot snapshot;
+    FakeTimers timers;
+    heatpumpSettings current{};     // what the last 0x02 reply left behind (power unknown at boot)
+    heatpumpSettings reported = settingsWithPower("ON");   // what the next 0x02 reply says
+    std::vector<uint8_t> sentCodes;
+    std::vector<uint32_t> sentAtMs;
+    std::vector<uint8_t> respondedCodes;
+    std::vector<uint32_t> restoreWrittenAtMs;
+    int terminateCount = 0;
+    int abandonCount = 0;
+    int retryCount = 0;
+    RequestScheduler scheduler;
+};
+
+}  // namespace
+
+// --- order: the reads sit right behind the settings read ---
+
+TEST(FunctionsReadsInCycle, RunRightAfterTheSettingsReadThenThePowerRestoreThenTheRestOfTheCycle) {
+    FunctionsHarness h;
+    h.startCycle();
+    ASSERT_TRUE(h.deliver(0x02));
+    ASSERT_TRUE(h.deliver(kPart1Code));
+    ASSERT_TRUE(h.deliver(kPart2Code));
+    EXPECT_EQ(h.sentCodes, (std::vector<uint8_t>{0x02, kPart1Code, kPart2Code}))
+        << "the rest of the cycle waits for the power restore";
+    EXPECT_EQ(h.restoreWrittenAtMs.size(), 1u);
+
+    ASSERT_TRUE(h.ackRestore());                      // its ack resumes the cycle
+    EXPECT_EQ(h.sentCodes, (std::vector<uint8_t>{0x02, kPart1Code, kPart2Code, kRoomCode}));
+
+    ASSERT_TRUE(h.deliver(kRoomCode));
+    EXPECT_EQ(h.terminateCount, 1);
+}
+
+TEST(FunctionsReadsInCycle, NoSettingsReadAfterTheFunctionsReads) {
+    // the power is read once, right before 0x20; the restore does not need another read
+    FunctionsHarness h;
+    h.startCycle();
+    ASSERT_TRUE(h.deliver(0x02));
+    ASSERT_TRUE(h.deliver(kPart1Code));
+    ASSERT_TRUE(h.deliver(kPart2Code));
+    ASSERT_TRUE(h.ackRestore());
+    ASSERT_TRUE(h.deliver(kRoomCode));
+    EXPECT_EQ(h.countSent(0x02), 1);
+}
+
+TEST(FunctionsReadsInCycle, ReadsAreRegisteredBeforeThePollRequests) {
+    // Regardless of the check: 0x20 comes straight after 0x02, 0x03 only after 0x22.
+    FunctionsHarness h(/*functionsEnabled=*/true, /*restoreOption=*/false);
+    h.startCycle();
+    ASSERT_TRUE(h.deliver(0x02));
+    EXPECT_EQ(h.sentCodes.back(), kPart1Code);
+    ASSERT_TRUE(h.deliver(kPart1Code));
+    EXPECT_EQ(h.sentCodes.back(), kPart2Code);
+    ASSERT_TRUE(h.deliver(kPart2Code));
+    EXPECT_EQ(h.sentCodes.back(), kRoomCode);
+}
+
+TEST(FunctionsReadsInCycle, DisabledReadsAreNotSent) {
+    FunctionsHarness h(/*functionsEnabled=*/false);
+    h.startCycle();
+    ASSERT_TRUE(h.deliver(0x02));
+    EXPECT_EQ(h.sentCodes, (std::vector<uint8_t>{0x02, kRoomCode}));
+}
+
+TEST(FunctionsReadsInCycle, WithoutTheRestoreOptionNothingIsSavedOrRestored) {
+    FunctionsHarness h(/*functionsEnabled=*/true, /*restoreOption=*/false);
+    h.startCycle();
+    ASSERT_TRUE(h.deliver(0x02));
+    ASSERT_TRUE(h.deliver(kPart1Code));
+    EXPECT_FALSE(h.snapshot.valid());
+    ASSERT_TRUE(h.deliver(kPart2Code));
+    EXPECT_EQ(h.sentCodes, (std::vector<uint8_t>{0x02, kPart1Code, kPart2Code, kRoomCode}))
+        << "nothing holds the cycle";
+    EXPECT_TRUE(h.restoreWrittenAtMs.empty());
+    EXPECT_FALSE(h.scheduler.is_held());
+}
+
+TEST(FunctionsReadsInCycle, WithoutTheRestoreOptionTheReadsDoNotWaitForThePower) {
+    // the power guard is part of the save: with the option off there is nothing to wait for
+    FunctionsHarness h(/*functionsEnabled=*/true, /*restoreOption=*/false);
+    h.reported.power = nullptr;
+    h.startCycle();
+    ASSERT_TRUE(h.deliver(0x02));
+    EXPECT_EQ(h.sentCodes, (std::vector<uint8_t>{0x02, kPart1Code}));
+}
+
+// --- skipped until the power mode is known ---
+
+TEST(FunctionsReadsInCycle, SkippedWhileThePowerIsUnknown) {
+    FunctionsHarness h;
+    h.reported.power = nullptr;                       // the 0x02 reply carries no power
+    h.startCycle();
+    ASSERT_TRUE(h.deliver(0x02));
+
+    EXPECT_EQ(h.sentCodes, (std::vector<uint8_t>{0x02, kRoomCode})) << "reads must be skipped, and the cycle must go on";
+    EXPECT_FALSE(h.snapshot.valid());
+    ASSERT_TRUE(h.deliver(kRoomCode));
+    EXPECT_EQ(h.terminateCount, 1);
+}
+
+// --- the reads need the immediately previous settings read (0x02) to have succeeded ---
+
+TEST(FunctionsReadsInCycle, TheSaveIsDroppedWhenASettingsReadGoesOutAndSetByItsReply) {
+    FunctionsHarness h;
+    h.startCycle();
+    EXPECT_FALSE(h.snapshot.valid()) << "0x02 went out, its reply has not arrived";
+    ASSERT_TRUE(h.deliver(0x02));
+    EXPECT_TRUE(h.snapshot.valid());
+}
+
+TEST(FunctionsReadsInCycle, SkippedWhenAnOutOfCycleSettingsWriteMadeTheSettingsReadStale) {
+    FunctionsHarness h;
+    h.startCycle();
+    ASSERT_TRUE(h.gate.complete(BusResponse::DATA, fakeClockMs, 0x02).has_value());
+    h.scheduler.process_response(0x02);               // 0x02 succeeded, the gap before 0x20 has not elapsed
+    ASSERT_TRUE(h.snapshot.valid());
+
+    h.outOfCycleSettingsWrite();                      // a settings write changed the power in between
+    h.timers.advance(kResponseGapMs);
+
+    EXPECT_EQ(h.sentCodes, (std::vector<uint8_t>{0x02, kRoomCode})) << "no read on a stale settings read";
+    EXPECT_FALSE(h.snapshot.valid());
+}
+
+TEST(FunctionsReadsInCycle, PowerRecoveryMakesTheSettingsReadStale) {
+    FunctionsHarness h;
+    h.startCycle();
+    ASSERT_TRUE(h.deliver(0x02));
+    ASSERT_TRUE(h.deliver(kPart1Code));
+    ASSERT_TRUE(h.deliver(kPart2Code));               // power recovery starts and spends the save
+    EXPECT_FALSE(h.snapshot.valid());
+    EXPECT_FALSE(esphome::cn105::can_send_functions_packet(h.snapshot));
+}
+
+TEST(FunctionsReadsInCycle, EachCycleNeedsItsOwnSettingsRead) {
+    FunctionsHarness h;
+    h.startCycle();
+    ASSERT_TRUE(h.deliver(0x02));
+    ASSERT_TRUE(h.deliver(kPart1Code));
+    ASSERT_TRUE(h.deliver(kPart2Code));
+    ASSERT_TRUE(h.ackRestore());
+    ASSERT_TRUE(h.deliver(kRoomCode));
+
+    h.sentCodes.clear();
+    h.startCycle();
+    EXPECT_FALSE(h.snapshot.valid()) << "the previous cycle's save must not carry over";
+    ASSERT_TRUE(h.deliver(0x02));
+    EXPECT_EQ(h.sentCodes, (std::vector<uint8_t>{0x02, kPart1Code}));
+}
+
+TEST(FunctionsReadsInCycle, ANewSettingsReadDropsTheSaveUntilItsReply) {
+    // functions reads disabled: nothing spends the save, so it is still there when the next cycle starts
+    FunctionsHarness h(/*functionsEnabled=*/false);
+    h.startCycle();
+    ASSERT_TRUE(h.deliver(0x02));
+    ASSERT_TRUE(h.deliver(kRoomCode));
+    ASSERT_TRUE(h.snapshot.valid());
+
+    h.startCycle();                                   // the next cycle's 0x02 goes out
+    EXPECT_FALSE(h.snapshot.valid()) << "a lost reply must not leave the old save behind";
+    ASSERT_TRUE(h.deliver(0x02));
+    EXPECT_TRUE(h.snapshot.valid());
+}
+
+TEST(FunctionsReadsInCycle, ReadsComeBackOnceThePowerIsKnown) {
+    FunctionsHarness h;
+    h.reported.power = nullptr;
+    h.startCycle();
+    ASSERT_TRUE(h.deliver(0x02));
+    ASSERT_TRUE(h.deliver(kRoomCode));
+    ASSERT_FALSE(h.sent(kPart1Code));
+
+    h.reported = settingsWithPower("ON");
+    h.sentCodes.clear();
+    h.startCycle();
+    ASSERT_TRUE(h.deliver(0x02));
+    EXPECT_EQ(h.sentCodes, (std::vector<uint8_t>{0x02, kPart1Code}));
+}
+
+TEST(FunctionsReadsInCycle, PowerIsLearnedFromTheSettingsReplyOfTheSameCycle) {
+    // Nothing is known when the cycle starts: the reads can only follow the 0x02 reply.
+    FunctionsHarness h;
+    ASSERT_EQ(h.current.power, nullptr);
+    h.startCycle();
+    EXPECT_FALSE(h.sent(kPart1Code));
+    ASSERT_TRUE(h.deliver(0x02));
+    EXPECT_TRUE(h.sent(kPart1Code));
+}
+
+// --- soft timeout on 0x20 / 0x22 ---
+
+TEST(FunctionsReadsInCycle, BothReadsHaveASoftTimeout) {
+    FunctionsHarness h;
+    h.startCycle();
+    ASSERT_TRUE(h.deliver(0x02));
+    const auto* timer1 = h.timers.find(softTimeoutName(kPart1Code));
+    ASSERT_NE(timer1, nullptr) << "0x20 must not wait for the cycle timeout";
+    EXPECT_GT(timer1->delayMs, 0u);
+    EXPECT_LE(timer1->delayMs, BusGate::kReplyTimeoutMs);
+    EXPECT_EQ(timer1->delayMs, FUNCTIONS_READ_SOFT_TIMEOUT_MS);
+
+    ASSERT_TRUE(h.deliver(kPart1Code));
+    const auto* timer2 = h.timers.find(softTimeoutName(kPart2Code));
+    ASSERT_NE(timer2, nullptr) << "0x22 must not wait for the cycle timeout";
+    EXPECT_GT(timer2->delayMs, 0u);
+    EXPECT_LE(timer2->delayMs, BusGate::kReplyTimeoutMs);
+}
+
+TEST(FunctionsReadsInCycle, LostPartOneReplyAbortsTheReadAndRestoresThePower) {
+    FunctionsHarness h;
+    h.startCycle();
+    ASSERT_TRUE(h.deliver(0x02));
+    ASSERT_TRUE(h.fireTimeoutFor(kPart1Code));
+
+    EXPECT_EQ(h.abandonCount, 1);
+    EXPECT_EQ(h.retryCount, 1) << "a failed read is tried again next cycle";
+    EXPECT_FALSE(h.sent(kPart2Code)) << "the read is aborted: 0x22 is not sent";
+    EXPECT_TRUE(h.scheduler.is_held());
+
+    h.timers.advance(kResponseGapMs);
+    EXPECT_EQ(h.restoreWrittenAtMs.size(), 1u) << "0x20 may have switched the unit off: the power goes back on";
+    ASSERT_TRUE(h.ackRestore());
+    EXPECT_EQ(h.sentCodes, (std::vector<uint8_t>{0x02, kPart1Code, kRoomCode}));
+}
+
+TEST(FunctionsReadsInCycle, LostPartOneReplyWithoutTheRestoreOptionJustMovesOn) {
+    FunctionsHarness h(/*functionsEnabled=*/true, /*restoreOption=*/false);
+    h.startCycle();
+    ASSERT_TRUE(h.deliver(0x02));
+    ASSERT_TRUE(h.fireTimeoutFor(kPart1Code));
+
+    EXPECT_EQ(h.abandonCount, 1);
+    EXPECT_EQ(h.retryCount, 1);
+    EXPECT_EQ(h.sentCodes.back(), kPart2Code);
+    EXPECT_TRUE(h.restoreWrittenAtMs.empty());
+}
+
+TEST(FunctionsReadsInCycle, ReplyAfterTheSoftTimeoutIsIgnored) {
+    FunctionsHarness h(/*functionsEnabled=*/true, /*restoreOption=*/false);
+    h.startCycle();
+    ASSERT_TRUE(h.deliver(0x02));
+    ASSERT_TRUE(h.fireTimeoutFor(kPart1Code));        // 0x22 now outstanding
+
+    EXPECT_FALSE(h.deliver(kPart1Code));              // 0x20's late reply: stray
+    EXPECT_EQ(h.gate.outstanding_kind(), BusRequestKind::INFO_REQUEST);
+    EXPECT_EQ(h.respondedCodes, std::vector<uint8_t>{});
+}
+
+TEST(FunctionsReadsInCycle, LostPartTwoReplyRestoresThePower) {
+    FunctionsHarness h;
+    h.startCycle();
+    ASSERT_TRUE(h.deliver(0x02));
+    ASSERT_TRUE(h.deliver(kPart1Code));
+    ASSERT_TRUE(h.fireTimeoutFor(kPart2Code));
+
+    EXPECT_EQ(h.retryCount, 1);
+    h.timers.advance(kResponseGapMs);
+    EXPECT_EQ(h.restoreWrittenAtMs.size(), 1u) << "a lost 0x22 reply must not skip the restore";
+    ASSERT_TRUE(h.ackRestore());
+    EXPECT_EQ(h.sentCodes.back(), kRoomCode);
+}
+
+TEST(FunctionsReadsInCycle, AReadGivenUpForGoodIsNotRetried) {
+    // three lost replies disable 0x20: the last timeout reports `disabled`, so no retry is requested
+    FunctionsHarness h(/*functionsEnabled=*/true, /*restoreOption=*/false);
+    for (int cycle = 0; cycle < 3; ++cycle) {
+        h.startCycle();
+        ASSERT_TRUE(h.deliver(0x02));
+        ASSERT_TRUE(h.fireTimeoutFor(kPart1Code));
+        ASSERT_TRUE(h.deliver(kPart2Code));
+        ASSERT_TRUE(h.deliver(kRoomCode));
+    }
+    EXPECT_EQ(h.retryCount, 2);
+}
+
+// --- the snapshot comes from the 0x02 right before 0x20 ---
+
+TEST(FunctionsReadsInCycle, SnapshotIsTakenFromTheSettingsReplyRightBeforePartOne) {
+    FunctionsHarness h;
+    h.startCycle();
+    ASSERT_FALSE(h.snapshot.valid());
+    h.reported = settingsWithPower("ON");
+    ASSERT_TRUE(h.gate.complete(BusResponse::DATA, fakeClockMs, 0x02).has_value());
+    h.scheduler.process_response(0x02);               // reply handled, gap not yet elapsed
+    ASSERT_TRUE(h.snapshot.valid()) << "the 0x02 reply is what saves the power";
+    EXPECT_STREQ(h.snapshot.saved().power, "ON");
+    EXPECT_FALSE(h.sent(kPart1Code));                 // 0x20 has not gone out yet
+    h.timers.advance(kResponseGapMs);                 // 0x20 goes out, on that save
+    EXPECT_TRUE(h.sent(kPart1Code));
+    EXPECT_STREQ(h.snapshot.saved().power, "ON");
+}
+
+TEST(FunctionsReadsInCycle, SnapshotHoldsWhatThePrecedingSettingsReplyReported) {
+    FunctionsHarness h;
+    h.reported = settingsWithPower("ON");
+    h.startCycle();
+    ASSERT_TRUE(h.deliver(0x02));
+    h.reported = settingsWithPower("OFF");            // the unit switches off later: the save does not change
+    EXPECT_STREQ(h.snapshot.saved().power, "ON");
+}
+
+TEST(FunctionsReadsInCycle, EachCycleSavesItsOwnState) {
+    FunctionsHarness h;
+    h.startCycle();
+    ASSERT_TRUE(h.deliver(0x02));
+    ASSERT_TRUE(h.deliver(kPart1Code));
+    ASSERT_TRUE(h.deliver(kPart2Code));
+    ASSERT_TRUE(h.ackRestore());
+    ASSERT_TRUE(h.deliver(kRoomCode));
+    ASSERT_FALSE(h.snapshot.valid());                 // spent by the restore
+    ASSERT_EQ(h.restoreWrittenAtMs.size(), 1u);
+
+    h.reported = settingsWithPower("OFF");            // the user switched it off with the remote
+    h.startCycle();
+    ASSERT_TRUE(h.deliver(0x02));
+    ASSERT_TRUE(h.snapshot.valid());
+    EXPECT_STREQ(h.snapshot.saved().power, "OFF");
+    ASSERT_TRUE(h.deliver(kPart1Code));
+    ASSERT_TRUE(h.deliver(kPart2Code));
+    EXPECT_EQ(h.restoreWrittenAtMs.size(), 1u) << "a unit that was off is not switched on";
+    EXPECT_EQ(h.sentCodes.back(), kRoomCode);
+}
+
+// --- the power goes back right after the last functions packet ---
+
+TEST(FunctionsReadsInCycle, PowerIsRestoredRightAfterPartTwoIsAnswered) {
+    FunctionsHarness h;
+    h.startCycle();
+    ASSERT_TRUE(h.deliver(0x02));
+    ASSERT_TRUE(h.deliver(kPart1Code));
+    h.timers.advance(100);                            // the reply takes 100 ms
+    const uint32_t replyMs = fakeClockMs;
+    ASSERT_TRUE(h.deliver(kPart2Code));
+
+    ASSERT_EQ(h.restoreWrittenAtMs.size(), 1u);
+    EXPECT_EQ(h.restoreWrittenAtMs[0], replyMs + kResponseGapMs) << "no waiting, no check first";
+    EXPECT_EQ(h.gate.outstanding_kind(), BusRequestKind::FUNCTIONS_RESTORE_POWER);
+}
+
+TEST(FunctionsReadsInCycle, UnitThatWasOffIsNotSwitchedOn) {
+    FunctionsHarness h;
+    h.reported = settingsWithPower("OFF");
+    h.startCycle();
+    ASSERT_TRUE(h.deliver(0x02));
+    ASSERT_TRUE(h.deliver(kPart1Code));
+    ASSERT_TRUE(h.deliver(kPart2Code));
+    EXPECT_TRUE(h.restoreWrittenAtMs.empty());
+    EXPECT_FALSE(h.scheduler.is_held());
+    EXPECT_EQ(h.sentCodes.back(), kRoomCode);
+}
+
+TEST(FunctionsReadsInCycle, LostRestoreAckDoesNotStallTheCycle) {
+    FunctionsHarness h;
+    h.startCycle();
+    ASSERT_TRUE(h.deliver(0x02));
+    ASSERT_TRUE(h.deliver(kPart1Code));
+    ASSERT_TRUE(h.deliver(kPart2Code));
+    ASSERT_EQ(h.restoreWrittenAtMs.size(), 1u);
+
+    ASSERT_TRUE(h.loseRestoreAck());                  // checkBusTimeout() reacts to the lost ack
+    EXPECT_EQ(h.sentCodes.back(), kRoomCode);
+}
+
+TEST(FunctionsReadsInCycle, LateRestoreAckIsIgnored) {
+    FunctionsHarness h;
+    h.startCycle();
+    ASSERT_TRUE(h.deliver(0x02));
+    ASSERT_TRUE(h.deliver(kPart1Code));
+    ASSERT_TRUE(h.deliver(kPart2Code));
+    ASSERT_TRUE(h.ackRestore());
+    const auto sentBefore = h.sentCodes;
+
+    EXPECT_FALSE(h.ackRestore()) << "the restore is one-shot";
+    EXPECT_EQ(h.sentCodes, sentBefore);
+}
+
+// --- the hold cannot stall the cycle ---
+
+TEST(FunctionsReadsInCycle, RestoreHoldIsBoundedByATimeout) {
+    FunctionsHarness h;
+    h.startCycle();
+    ASSERT_TRUE(h.deliver(0x02));
+    ASSERT_TRUE(h.deliver(kPart1Code));
+    ASSERT_TRUE(h.deliver(kPart2Code));
+    ASSERT_TRUE(h.scheduler.is_held());
+
+    const auto* timer = h.timers.find("info_hold_timeout");
+    ASSERT_NE(timer, nullptr);
+    EXPECT_EQ(timer->delayMs, FUNCTIONS_HOLD_TIMEOUT_MS);
+}
+
+TEST(FunctionsReadsInCycle, CycleCarriesOnWhenTheRestoreNeverFinishes) {
+    // neither the ack nor the bus timeout handler ever runs: only the hold timeout is left
+    FunctionsHarness h;
+    h.startCycle();
+    ASSERT_TRUE(h.deliver(0x02));
+    ASSERT_TRUE(h.deliver(kPart1Code));
+    ASSERT_TRUE(h.deliver(kPart2Code));
+    ASSERT_EQ(h.sentCodes.back(), kPart2Code);
+
+    h.timers.advance(FUNCTIONS_HOLD_TIMEOUT_MS);
+    EXPECT_FALSE(h.scheduler.is_held());
+    EXPECT_EQ(h.sentCodes.back(), kRoomCode) << "the cycle must not stall behind a lost restore";
+
+    // the late ack must not fork the cycle
+    const auto sentBefore = h.sentCodes;
+    h.ackRestore();
+    h.timers.advance(1000);
+    EXPECT_EQ(h.sentCodes, sentBefore);
 }

@@ -398,6 +398,7 @@ void CN105Climate::disconnectUART() {
     ESP_LOGD(TAG, "disconnectUART()");
     this->uart_setup_switch = false;
     this->setHeatpumpConnected(false);
+    this->profile_->on_disconnect();
     if (this->loopCycle.isCycleRunning()) {
         this->loopCycle.cycleEnded(true);
     }

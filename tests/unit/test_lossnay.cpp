@@ -5,6 +5,7 @@
 #include "cn105_types.h"
 
 #include <array>
+#include <cmath>
 
 using namespace cn105_protocol;
 
@@ -124,4 +125,62 @@ TEST(LossnayFrames, OperatingModeWriteAlwaysIncludesPowerOn) {
     EXPECT_EQ(packet[6], LOSSNAY_POWER_MASK | LOSSNAY_MODE_MASK);
     EXPECT_EQ(packet[8], 0x01);
     EXPECT_EQ(packet[10], 0x02);
+}
+
+// ── Run state, temperatures and errors (captured on a VL-350CZPVU-L-E) ──
+
+TEST(LossnayRunState, FanSpeedsAndActualMode) {
+    // Heat recovery, both fans at speed 2.
+    uint8_t running[] = {0x09, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x40, 0x00, 0x02, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00};
+    const auto state = decode_lossnay_run_state(running);
+    EXPECT_EQ(state.actual_mode, 0x00);
+    EXPECT_EQ(state.supply_fan, 2);
+    EXPECT_EQ(state.exhaust_fan, 2);
+    EXPECT_STREQ(lossnay_running_mode(true, state), "Heat recovery");
+}
+
+TEST(LossnayRunState, BypassWhileRunning) {
+    const LossnayRunState state{0x01, 3, 3};
+    EXPECT_STREQ(lossnay_running_mode(true, state), "Bypass");
+}
+
+TEST(LossnayRunState, OffWhenPowerOffEvenIfActualModeIsStale) {
+    // In standby data[8] keeps the last mode; the fans read 0.
+    uint8_t standby[] = {0x09, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
+    const auto state = decode_lossnay_run_state(standby);
+    EXPECT_STREQ(lossnay_running_mode(false, state), "Off");
+    EXPECT_STREQ(lossnay_running_mode(false, LossnayRunState{0x01, 2, 2}), "Off");
+}
+
+TEST(LossnayRunState, OffWhenPoweredButFansStopped) {
+    // Seen with check code 4116: power on, both fans at 0.
+    EXPECT_STREQ(lossnay_running_mode(true, LossnayRunState{0x00, 0, 0}), "Off");
+    EXPECT_STREQ(lossnay_running_mode(true, LossnayRunState{0x00, 0, 1}), "Heat recovery");
+}
+
+TEST(LossnayRunState, UnknownActualMode) {
+    EXPECT_EQ(lossnay_running_mode(true, LossnayRunState{0x02, 1, 1}), nullptr);
+}
+
+TEST(LossnayTemperatures, AirTemperatureBytes) {
+    EXPECT_FLOAT_EQ(decode_lossnay_air_temperature(0x9C), 14.0f);  // 156
+    EXPECT_FLOAT_EQ(decode_lossnay_air_temperature(0xA1), 16.5f);  // 161
+    EXPECT_FLOAT_EQ(decode_lossnay_air_temperature(0x7C), -2.0f);  // 124
+    EXPECT_TRUE(std::isnan(decode_lossnay_air_temperature(0x00)));
+    EXPECT_TRUE(std::isnan(decode_lossnay_air_temperature(0x01)));
+}
+
+TEST(LossnayErrors, NoError) {
+    uint8_t payload[] = {0x04, 0x00, 0x00, 0x00, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
+    EXPECT_EQ(decode_lossnay_error(payload), "No Error");
+}
+
+TEST(LossnayErrors, CheckCode4116) {
+    uint8_t payload[] = {0x04, 0x00, 0x00, 0x00, 0xC1, 0x16, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
+    EXPECT_EQ(decode_lossnay_error(payload), "4116 - Fan motor abnormality");
+}
+
+TEST(LossnayErrors, UnknownCheckCodeShowsDigits) {
+    uint8_t payload[] = {0x04, 0x00, 0x00, 0x00, 0xE0, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
+    EXPECT_EQ(decode_lossnay_error(payload), "6001");
 }

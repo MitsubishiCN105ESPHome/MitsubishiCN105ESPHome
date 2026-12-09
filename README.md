@@ -373,7 +373,33 @@ climate:
     supports:
       mode: [AUTO, HEAT, FAN_ONLY]
       fan_mode: [LOW, MEDIUM, MIDDLE, HIGH]
+    # Optional Lossnay readings:
+    outside_air_temperature_sensor:
+      name: Outdoor air temperature
+    return_air_temperature_sensor:
+      name: Return air temperature
+    supply_fan_speed_sensor:
+      name: Supply fan speed
+    exhaust_fan_speed_sensor:
+      name: Exhaust fan speed
+    running_mode_sensor:
+      name: Running mode
+    error_code_sensor:
+      name: Error code
 ```
+
+Optional Lossnay sensors (they need `lossnay: true`):
+
+| Option | Source | Value |
+| --- | --- | --- |
+| `outside_air_temperature_sensor` | `0x03` byte 5 | Outdoor air (OA) coming in, measured before the heat exchanger. The same option as on heat pumps. |
+| `return_air_temperature_sensor` | `0x03` byte 6 | Return air (RA) from the rooms, measured before the heat exchanger. The climate entity's current temperature shows the same value. |
+| `supply_fan_speed_sensor` | `0x09` byte 9 | Speed the supply fan is running at: 0 when stopped, otherwise 1-4. |
+| `exhaust_fan_speed_sensor` | `0x09` byte 10 | Speed the exhaust fan is running at: 0 when stopped, otherwise 1-4. |
+| `running_mode_sensor` | `0x09` byte 8, power, fan speeds | What the unit is doing: `Heat recovery`, `Bypass` or `Off`. In Automatic it shows which of the two the unit chose. `Off` when switched off or when neither fan turns (for example stopped by a fault); byte 8 keeps its last value in standby. |
+| `error_code_sensor` | `0x04` bytes 4-5 | `No Error`, or the Mitsubishi check code shown on the unit, such as `4116 - Fan motor abnormality`. |
+
+When the link to a Lossnay drops (for example the unit's mains is switched off while the ESP32 keeps its own power), these sensors show as unknown until the unit answers again. The supply and exhaust fan speeds have read the same on every unit tested so far, so which byte is which fan is not yet confirmed. `kwh_sensor`, `input_power_sensor` and `runtime_hours_sensor` are accepted but read 0 on the `VL-350CZPVU-L-E`.
 
 > [!TIP]
 > An `update_interval` between 1s and 4s is recommended, because the underlying process divides this into three separate requests which need time to complete. If some updates get "missed" from your heatpump, consider making this interval longer.

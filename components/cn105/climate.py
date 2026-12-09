@@ -182,6 +182,17 @@ CONF_DEBOUNCE_DELAY = "debounce_delay"
 CONF_CONNECTION_BOOTSTRAP_DELAY = "connection_bootstrap_delay"
 CONF_INSTALLER_MODE = "installer_mode"
 CONF_LOSSNAY = "lossnay"
+CONF_SUPPLY_FAN_SPEED_SENSOR = "supply_fan_speed_sensor"
+CONF_EXHAUST_FAN_SPEED_SENSOR = "exhaust_fan_speed_sensor"
+CONF_RETURN_AIR_TEMPERATURE_SENSOR = "return_air_temperature_sensor"
+CONF_RUNNING_MODE_SENSOR = "running_mode_sensor"
+
+LOSSNAY_ONLY_OPTIONS = {
+    CONF_SUPPLY_FAN_SPEED_SENSOR,
+    CONF_EXHAUST_FAN_SPEED_SENSOR,
+    CONF_RETURN_AIR_TEMPERATURE_SENSOR,
+    CONF_RUNNING_MODE_SENSOR,
+}
 
 LOSSNAY_CLIMATE_MODES = ["AUTO", "HEAT", "FAN_ONLY"]
 LOSSNAY_FAN_MODES = ["LOW", "MEDIUM", "MIDDLE", "HIGH"]
@@ -343,6 +354,21 @@ OUTSIDE_AIR_TEMPERATURE_SENSOR_SCHEMA = sensor.sensor_schema(
     state_class=STATE_CLASS_MEASUREMENT,
     accuracy_decimals=1,
 ).extend({cv.GenerateID(CONF_ID): cv.declare_id(OutsideAirTemperatureSensor)})
+# Lossnay: running fan speeds (0 = stopped, 1-4) from the 0x09 reply.
+LOSSNAY_FAN_SPEED_SENSOR_SCHEMA = sensor.sensor_schema(
+    icon="mdi:fan",
+    state_class=STATE_CLASS_MEASUREMENT,
+    accuracy_decimals=0,
+)
+# Lossnay: return air from the rooms (0x03 data[6]), before the heat exchanger.
+LOSSNAY_RETURN_AIR_TEMPERATURE_SENSOR_SCHEMA = sensor.sensor_schema(
+    unit_of_measurement=UNIT_CELSIUS,
+    device_class=DEVICE_CLASS_TEMPERATURE,
+    state_class=STATE_CLASS_MEASUREMENT,
+    accuracy_decimals=1,
+)
+# Lossnay: "Heat recovery", "Bypass" or "Off" (what the unit is doing, also in Auto).
+LOSSNAY_RUNNING_MODE_SENSOR_SCHEMA = text_sensor.text_sensor_schema(icon="mdi:air-filter")
 ISEE_SENSOR_SCHEMA = binary_sensor.binary_sensor_schema(ISeeSensor).extend(
     {cv.GenerateID(CONF_ID): cv.declare_id(ISeeSensor)}
 )
@@ -449,6 +475,11 @@ HARDWARE_SETTING_SCHEMA = cv.Schema(
 
 def validate_lossnay_config(config):
     if not config.get(CONF_LOSSNAY, False):
+        lossnay_only = sorted(option for option in LOSSNAY_ONLY_OPTIONS if option in config)
+        if lossnay_only:
+            raise cv.Invalid(
+                "these options need lossnay: true: " + ", ".join(lossnay_only)
+            )
         return config
 
     supports = config.get(CONF_SUPPORTS, {})
@@ -564,6 +595,12 @@ CONFIG_SCHEMA = (
             ),
             cv.Optional(CONF_INSTALLER_MODE, default=False): cv.boolean,
             cv.Optional(CONF_LOSSNAY, default=False): cv.boolean,
+            cv.Optional(CONF_SUPPLY_FAN_SPEED_SENSOR): LOSSNAY_FAN_SPEED_SENSOR_SCHEMA,
+            cv.Optional(CONF_EXHAUST_FAN_SPEED_SENSOR): LOSSNAY_FAN_SPEED_SENSOR_SCHEMA,
+            cv.Optional(
+                CONF_RETURN_AIR_TEMPERATURE_SENSOR
+            ): LOSSNAY_RETURN_AIR_TEMPERATURE_SENSOR_SCHEMA,
+            cv.Optional(CONF_RUNNING_MODE_SENSOR): LOSSNAY_RUNNING_MODE_SENSOR_SCHEMA,
             cv.Optional(
                 CONF_HP_UP_TIME_CONNECTION_SENSOR
             ): HP_UP_TIME_CONNECTION_SENSOR_SCHEMA,
@@ -789,6 +826,19 @@ def to_code(config):
             conf_item["force_update"] = False
         sensor_var = yield sensor.new_sensor(conf_item)
         cg.add(var.set_outside_air_temperature_sensor(sensor_var))
+
+    for conf_key, setter in (
+        (CONF_SUPPLY_FAN_SPEED_SENSOR, var.set_supply_fan_speed_sensor),
+        (CONF_EXHAUST_FAN_SPEED_SENSOR, var.set_exhaust_fan_speed_sensor),
+        (CONF_RETURN_AIR_TEMPERATURE_SENSOR, var.set_return_air_temperature_sensor),
+    ):
+        if conf_key in config:
+            sensor_var = yield sensor.new_sensor(config[conf_key])
+            cg.add(setter(sensor_var))
+
+    if CONF_RUNNING_MODE_SENSOR in config:
+        tsensor_var = yield text_sensor.new_text_sensor(config[CONF_RUNNING_MODE_SENSOR])
+        cg.add(var.set_running_mode_sensor(tsensor_var))
 
     if CONF_ISEE_SENSOR in config:
         bsensor_var = yield binary_sensor.new_binary_sensor(config[CONF_ISEE_SENSOR])

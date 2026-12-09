@@ -93,6 +93,7 @@ void CN105Climate::getRoomTemperatureFromResponsePacket() {
     ESP_LOGD("Decoder", "[Room °C: %f]", receivedStatus.roomTemperature);
     ESP_LOGD("Decoder", "[OAT  °C: %f]", receivedStatus.outsideAirTemperature);
     this->statusChanged(receivedStatus);
+    this->profile_->on_room_status(this->data);
 }
 
 void CN105Climate::getOperatingAndCompressorFreqFromResponsePacket() {

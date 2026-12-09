@@ -60,6 +60,10 @@ class Cn105ProtocolProfile {
     virtual void restore_setpoints() {}
     virtual void save_setpoints() {}
     virtual void sanitize_setpoints() {}
+    // Called with each 0x03 room-temperature payload, after the common status is applied.
+    virtual void on_room_status(const uint8_t* data) {}
+    // Called when the link to the unit is lost, before reconnecting.
+    virtual void on_disconnect() {}
 
  protected:
     CN105Climate& hp_;

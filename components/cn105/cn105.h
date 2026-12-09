@@ -175,6 +175,16 @@ namespace esphome {
         sensor::Sensor* outside_air_temperature_sensor_ =
             nullptr;  // Outside air temperature
 
+        // Lossnay only (see LossnayProfile)
+        void set_supply_fan_speed_sensor(sensor::Sensor* sensor) { this->supply_fan_speed_sensor_ = sensor; }
+        void set_exhaust_fan_speed_sensor(sensor::Sensor* sensor) { this->exhaust_fan_speed_sensor_ = sensor; }
+        void set_return_air_temperature_sensor(sensor::Sensor* sensor) { this->return_air_temperature_sensor_ = sensor; }
+        void set_running_mode_sensor(text_sensor::TextSensor* sensor) { this->running_mode_sensor_ = sensor; }
+        sensor::Sensor* supply_fan_speed_sensor_{ nullptr };
+        sensor::Sensor* exhaust_fan_speed_sensor_{ nullptr };
+        sensor::Sensor* return_air_temperature_sensor_{ nullptr };
+        text_sensor::TextSensor* running_mode_sensor_{ nullptr };
+
         // sensor to monitor heatpump connection time
         cn105::HpUpTimeConnectionSensor* hp_uptime_connection_sensor_ = nullptr;
 

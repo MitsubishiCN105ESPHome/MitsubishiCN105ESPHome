@@ -19,7 +19,10 @@ class LossnayProfile final : public Cn105ProtocolProfile {
     const char* fan_setting(const char* setting) const override;
     void decode_settings() override;
     void decode_status() override;
+    std::string decode_error(const uint8_t* data) const override { return cn105_protocol::decode_lossnay_error(data); }
     bool decode_submode() override;
+    void on_room_status(const uint8_t* data) override;
+    void on_disconnect() override;
     void encode_control(uint8_t* packet) override;
     bool decode_functions(uint8_t code, const uint8_t* data, size_t length) override;
     bool encode_functions(uint8_t* first, uint8_t* second, const heatpumpFunctions& functions) override {
@@ -39,6 +42,7 @@ class LossnayProfile final : public Cn105ProtocolProfile {
     void update_action() override;
 
  private:
+    void publish_run_state(const cn105_protocol::LossnayRunState& state);
     LossnayProtocol protocol_;
     bool target_warning_logged_{false};
 };

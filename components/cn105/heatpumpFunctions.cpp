@@ -16,12 +16,14 @@ bool CN105Climate::setFunctions(heatpumpFunctions const& functions) {
         return false;
     }
 
+    this->functions_edits_.begin_write();
     prepareSetPacket(this->functions_first_packet_, PACKET_LEN);
     prepareSetPacket(this->functions_second_packet_, PACKET_LEN);
     if (!this->profile_->encode_functions(this->functions_first_packet_, this->functions_second_packet_, functions)) {
         return false;
     }
 
+    this->functions_write_in_flight_ = true;   // from here every end of the attempt is counted once
     this->functions_first_packet_[21] = checkSum(this->functions_first_packet_, 21);
     this->functions_second_packet_[21] = checkSum(this->functions_second_packet_, 21);
 

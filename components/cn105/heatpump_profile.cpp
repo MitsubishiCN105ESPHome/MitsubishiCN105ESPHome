@@ -1187,7 +1187,10 @@ void HeatPumpProfile::apply_functions() {
     }
 
     // Publish the results of all the codes in the Functions sensor
-    if (hp_.Functions_sensor_ != nullptr) {
+    // (not right after a failed write: its "Operation failed." stays until the next operation)
+    if (hp_.functions_failed_text_kept_) {
+        hp_.functions_failed_text_kept_ = false;
+    } else if (hp_.Functions_sensor_ != nullptr) {
         hp_.Functions_sensor_->publish_state(states);
     }
 

@@ -322,6 +322,7 @@ void CN105Climate::buildAndSendRequestsInfoPackets() {
         ESP_LOGV(LOG_UPD_INT_TAG, "triggering infopacket because of update interval tick");
         ESP_LOGV("CONTROL_WANTED_SETTINGS", "hasChanged is %s", wantedSettings.hasChanged ? "true" : "false");
         this->loopCycle.cycleStarted();
+        this->functions_write_retry_.cycle_started();   // a failed write may be retried after this cycle
         this->nbCycles_++;
         // Envoie la première requête activable (la liste est enregistrée une fois au constructeur)
         this->scheduler_.send_next_after(0x00); // 0x00 -> start, pick first eligible
@@ -482,8 +483,8 @@ void CN105Climate::handleHeatpumpAck() {
 void CN105Climate::sendFunctionsSettingsSavePower() {
     // Claim the bus now and hold it through the gap, so no poll or settings write can start in it.
     if (!cn105::begin_claim(this->bus_gate_, cn105::functions_claim::save_power(), CUSTOM_MILLIS)) {
-        ESP_LOGE(TAG, "BUG: setFunctions aborted, the bus is claimed by another request (see bus_gate.h), trying again next cycle");
-        this->isSetFunctions_ = true;   // retried from loop()
+        ESP_LOGE(TAG, "BUG: setFunctions aborted, the bus is claimed by another request (see bus_gate.h)");
+        this->failFunctionsWrite();
         return;
     }
     static const char* const kFunctionsSaveTimer = "functions_save";
@@ -492,8 +493,8 @@ void CN105Climate::sendFunctionsSettingsSavePower() {
         // unit yet: abort, the write is tried again once the link is back.
         if (!this->isHeatpumpConnected() ||
             this->bus_gate_.outstanding_kind() != cn105::BusRequestKind::FUNCTIONS_SAVE_POWER) {
-            ESP_LOGW(TAG, "setFunctions aborted: link was reset before the power could be saved, trying again next cycle");
-            this->isSetFunctions_ = true;
+            ESP_LOGW(TAG, "setFunctions aborted: link was reset before the power could be saved");
+            this->failFunctionsWrite();
             return;
         }
         ESP_LOGD(TAG, "sending a setFunctions settings read (power to save)");
@@ -502,7 +503,7 @@ void CN105Climate::sendFunctionsSettingsSavePower() {
         // like any 0x02: the previous save is stale until this one's reply
         this->functions_snapshot_.discard();
         if (!this->writePacket(packet, PACKET_LEN)) {
-            this->isSetFunctions_ = true;
+            this->failFunctionsWrite();
         }
     });
 }
@@ -510,7 +511,7 @@ void CN105Climate::sendFunctionsSettingsSavePower() {
 void CN105Climate::sendFirstFunctionsPacket() {
     // canSend guard (0x1F): the immediately previous settings read must have succeeded
     if (!cn105::can_send_functions_packet(this->functions_snapshot_)) {
-        ESP_LOGW(TAG, "setFunctions part 1 not sent: failed to save power state, trying again next cycle");
+        ESP_LOGW(TAG, "setFunctions part 1 not sent: failed to save power state");
         this->abortFunctionsWrite();
         return;
     }
@@ -538,12 +539,7 @@ void CN105Climate::sendFirstFunctionsPacket() {
 }
 
 void CN105Climate::sendSecondFunctionsPacket() {
-    // canSend guard (0x21): same logic as part 1. Part 1 was already acknowledged, so the power goes back.
-    if (!cn105::can_send_functions_packet(this->functions_snapshot_)) {
-        ESP_LOGW(TAG, "setFunctions part 2 not sent: failed to save power state, trying again next cycle");
-        this->abortFunctionsWrite();
-        return;
-    }
+    // No power check here: it was made before part 1, and a write must not be left half done.
     // Claim the bus now and hold it through the gap, so no poll or settings write can start in it.
     if (!this->bus_gate_.begin(cn105::BusRequestKind::SET_FUNCTIONS_PART2, cn105::BusExpectedResponse::ACK, CUSTOM_MILLIS)) {
         ESP_LOGE(TAG, "BUG: setFunctions part 2 not sent, the bus is claimed by another request (see bus_gate.h)");
@@ -570,17 +566,49 @@ void CN105Climate::sendSecondFunctionsPacket() {
 
 // End of a write sequence: put the power back right away, then read the functions back.
 void CN105Climate::completeFunctionsWrite() {
-    if (!this->beginFunctionsRestore(false)) {
-        ESP_LOGD(TAG, "setFunctions complete");
-        this->isGetFunctions_ = true;
-    }
+    ESP_LOGD(TAG, "setFunctions complete");
+    this->functions_write_in_flight_ = false;
+    this->functions_write_retry_.succeeded();
+    this->functions_edits_.write_done();
+    this->isGetFunctions_ = true;   // read by the next cycle, once the restore below is answered
+    this->beginFunctionsRestore(0);
 }
 
 // A failure in a write sequence (lost ack, reset link, busy bus): the unit may have been switched off
-// by the part that did get through, so the power goes back on, and the write is tried again next cycle.
+// by the part that did get through, so the power goes back on.
 void CN105Climate::abortFunctionsWrite() {
+    this->failFunctionsWrite();
+    this->beginFunctionsRestore(0);
+}
+
+void CN105Climate::requestFunctionsWrite() {
+    this->functions_write_retry_.requested();
     this->isSetFunctions_ = true;
-    this->beginFunctionsRestore(false);
+}
+
+void CN105Climate::failFunctionsWrite() {
+    if (!this->functions_write_in_flight_) {
+        return;  // this attempt was already counted
+    }
+    this->functions_write_in_flight_ = false;
+    if (this->functions_write_retry_.failed()) {
+        ESP_LOGW(TAG, "setFunctions failed, trying again after the next cycle");
+        this->isSetFunctions_ = true;   // retried from loop()
+        return;
+    }
+    ESP_LOGE(TAG, "setFunctions failed %u times, giving up", FUNCTIONS_MAX_ATTEMPTS);
+    this->isSetFunctions_ = false;
+    this->functions_edits_.clear();     // the read-back shows what the unit really holds
+    // the read-back below shows what the unit holds in the entities, but leaves this text in place
+    this->publishFunctionsFailed(true);
+    this->isGetFunctions_ = true;
+}
+
+void CN105Climate::publishFunctionsFailed(bool keep) {
+    this->functions_failed_text_kept_ = keep;
+    if (this->Functions_sensor_ != nullptr) {
+        this->Functions_sensor_->publish_state("Operation failed.");
+    }
 }
 
 // Send the saved power now. Restoring means: turn the unit on only if it was on before the functions
@@ -593,37 +621,40 @@ void CN105Climate::abortFunctionsWrite() {
 //
 // Bus discipline (see bus_gate.h): this is always called from the handler of the previous packet's
 // reply, soft timeout or bus timeout (last functions packet answered, a lost reply or ack, a failed
-// step), and the claim below is made in that same call. The previous request is complete or lost by
-// then, no reply to it can still be on its way (the timeout is long enough), and nothing else can
-// write in between: loop() starts nothing while a cycle runs, and the cycle is held while this restore
-// is in flight. That hold is bounded (FUNCTIONS_HOLD_TIMEOUT_MS, longer than the bus reply timeout):
-// the normal end is the restore's ack, or the bus timeout if the ack is lost; the hold timeout is only a
-// last resort, and by then the restore's claim has expired. So the claim cannot fail, and there is
-// nothing to queue or retry later.
-bool CN105Climate::beginFunctionsRestore(bool resumeCycle) {
+// step, a settings reply that still says OFF), and the claim below is made in that same call. The previous
+// request is complete or lost by then, no reply to it can still be on its way (the timeout is long enough),
+// and nothing else can write in between: loop() starts nothing while a cycle runs, and the cycle is held
+// while this restore is in flight. That hold is bounded (FUNCTIONS_HOLD_TIMEOUT_MS, longer than the bus
+// reply timeout): the normal end is the restore's ack, or the bus timeout if the ack is lost; the hold
+// timeout is only a last resort, and by then the restore's claim has expired. So the claim cannot fail,
+// and there is nothing to queue.
+bool CN105Climate::beginFunctionsRestore(uint8_t resumeCode) {
     // Consumes the power saved from the settings read: the access is over, the next one needs a fresh read.
-    const auto restore = this->functions_snapshot_.take_restore(this->wantedSettings.hasChanged, CUSTOM_MILLIS);
+    const auto restore = this->functions_snapshot_.take_restore(
+        cn105::changes_power(this->wantedSettings), CUSTOM_MILLIS);
     if (!restore.restore) {
-        return false;  // option off, nothing saved, unit was off, or a user change wins
+        return false;  // option off, nothing saved, unit was off, or the user changed power
     }
     ESP_LOGW(LOG_FUNCTIONS_TAG, "Functions access done, switching the unit back on");
+    return this->startFunctionsPowerRestore(restore.power, resumeCode);
+}
 
+bool CN105Climate::startFunctionsPowerRestore(const char* power, uint8_t resumeCode) {
     // Claim the bus now and hold it through the gap, so no poll or settings write can start in it.
     if (!cn105::begin_claim(this->bus_gate_, cn105::functions_claim::restore_power(), CUSTOM_MILLIS)) {
         // Cannot happen with the sequencing above: another request outstanding here is a bug in the sequence.
         ESP_LOGE(LOG_FUNCTIONS_TAG, "BUG: power restore not sent, the bus is claimed by another request (see bus_gate.h). Unit may be left powered off");
         return false;
     }
-    this->functions_restore_resumes_cycle_ = resumeCycle;
+    this->functions_restore_resume_code_ = resumeCode;
 
-    const char* power = restore.power;
     static const char* const kFunctionsRestoreTimer = "functions_restore";
     this->set_timeout(kFunctionsRestoreTimer, RequestScheduler::RESPONSE_GAP_MS, [this, power]() {
         if (!this->isHeatpumpConnected() ||
             this->bus_gate_.outstanding_kind() != cn105::BusRequestKind::FUNCTIONS_RESTORE_POWER) {
             // link was reset: the session the power was saved in is gone, nothing is sent in the next one
             ESP_LOGW(LOG_FUNCTIONS_TAG, "Power restore dropped: link was reset");
-            this->functions_restore_resumes_cycle_ = false;
+            this->functions_restore_resume_code_ = 0;
             return;
         }
         this->writeFunctionsPowerRestore(power);
@@ -656,30 +687,25 @@ void CN105Climate::writeFunctionsPowerRestore(const char* power) {
     this->loopCycle.deferCycle();
 }
 
-// The power restore is over (acked, lost or dropped): give the bus back to what was waiting for it.
+// The power restore is over (acked or lost): give the bus back to what was waiting for it.
 void CN105Climate::finishFunctionsRestore() {
-    const bool resume_cycle = this->functions_restore_resumes_cycle_;
-    this->functions_restore_resumes_cycle_ = false;
-    if (resume_cycle) {
-        // a read: carry on with the rest of the cycle if it is still held (resume_after() ignores it
-        // when the hold already timed out or the link was reset)
-        if (this->loopCycle.isCycleRunning() && this->isHeatpumpConnected()) {
-            this->scheduler_.resume_after(FUNCTIONS_GET_PART2);
-        }
-    } else {
-        // a write: read the functions back
-        this->isGetFunctions_ = true;
+    const uint8_t resume_code = this->functions_restore_resume_code_;
+    this->functions_restore_resume_code_ = 0;
+    // carry on with the rest of the cycle if it is still held (resume_after() ignores it when the hold
+    // already timed out or the link was reset). A write holds no cycle.
+    if (resume_code != 0 && this->loopCycle.isCycleRunning() && this->isHeatpumpConnected()) {
+        this->scheduler_.resume_after(resume_code);
     }
 }
 
 // 0x02 at the start of a write: the power saved is the one this reply reports. Without a known
-// power nothing can be restored, so the write is aborted and tried again next cycle.
+// power nothing can be restored, so the write is aborted and tried again.
 void CN105Climate::onFunctionsSavePowerReply() {
     // decoding the reply saves the power it reported (getSettingsFromResponsePacket)
     this->getSettingsFromResponsePacket();
     if (!this->functions_snapshot_.valid()) {
-        ESP_LOGW(TAG, "setFunctions aborted: the power could not be saved, trying again next cycle");
-        this->isSetFunctions_ = true;
+        ESP_LOGW(TAG, "setFunctions aborted: the power could not be saved");
+        this->failFunctionsWrite();
         return;
     }
     this->sendFirstFunctionsPacket();

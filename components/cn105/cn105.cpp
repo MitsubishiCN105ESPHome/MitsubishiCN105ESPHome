@@ -190,10 +190,13 @@ void CN105Climate::registerHardwareSettingsRequests() {
     auto check_and_disable = [](CN105Climate& self, uint8_t code) -> bool {
         if (!self.profile_->decode_functions(code, self.data, self.parser_.data_length())) {
             ESP_LOGW(LOG_FUNCTIONS_TAG, "Profile declined functions response 0x%02X. Disabling.", code);
-            self.scheduler_.disable_request(code);
+            self.functions_reads_.give_up(self.scheduler_);
+            self.publishFunctionsFailed(false);
             for (auto* setting : self.hardware_settings_) setting->set_enabled(false);
             return false;
         }
+        // The user's changes that are not in the unit yet stay on top of what it just reported.
+        self.functions_edits_.apply(self.functions);
         // A manual request without configured selectors runs only once.
         if (self.hardware_settings_.empty()) self.scheduler_.disable_request(code);
         return true;
@@ -202,10 +205,14 @@ void CN105Climate::registerHardwareSettingsRequests() {
     // --- Part 1 (0x20) and part 2 (0x22): in the cycle right after the settings read (0x02) ---
     cn105::FunctionsReadHooks hooks;
     // With the restore option on, a read starts only while the power saved from the immediately previous
-    // settings read (0x02) is still current (dropped by another 0x02, a settings write, a user change or a
-    // link reset). With the option off there is no save, so nothing to wait for.
+    // settings read (0x02) is still current (dropped by another 0x02, a settings write, a user change of
+    // power, or a link reset). With the option off there is no save, so nothing to wait for.
+    // No read while a write is waiting to be (re)tried: it would overwrite the values to be written.
     hooks.can_read = [](const CN105Climate& self) {
-        return cn105::can_send_functions_packet(self.functions_snapshot_);
+        return !self.isSetFunctions_ && cn105::can_send_functions_packet(self.functions_snapshot_);
+    };
+    hooks.can_continue = [](const CN105Climate& self) {
+        return self.functions_snapshot_.can_continue_read(self.isSetFunctions_);
     };
     hooks.on_part1 = [check_and_disable](CN105Climate& self) {
         // Log the raw packet and decoded pairs even if the unit returns all zeros
@@ -224,14 +231,15 @@ void CN105Climate::registerHardwareSettingsRequests() {
     };
     // The read is over: put the power back right away (also when the payload was declined, the unit may
     // still have switched itself off). The cycle resumes once that is acknowledged, or after a timeout.
-    hooks.hold_after_part2 = [](CN105Climate& self) { return self.beginFunctionsRestore(true); };
+    hooks.hold_after_last = [](CN105Climate& self) { return self.beginFunctionsRestore(FUNCTIONS_GET_PART2); };
     // A read got no reply: restore the power, and try the read again next cycle (unless it was given up for good).
     hooks.on_timeout = [](CN105Climate& self, bool disabled) {
         if (!disabled) self.isGetFunctions_ = true;
-        return self.beginFunctionsRestore(true);
+        else self.publishFunctionsFailed(false);
+        return self.beginFunctionsRestore(FUNCTIONS_GET_PART2);
     };
 
-    cn105::register_functions_reads(this->scheduler_, is_enabled, interval, hooks);
+    cn105::register_functions_reads(this->scheduler_, is_enabled, interval, hooks, this->functions_reads_);
 }
 
 // The sendInfoRequest, markResponseSeenFor, sendNextAfter, and processInfoResponse methods
@@ -411,8 +419,11 @@ void CN105Climate::disconnectUART() {
     this->firstRun = true;
     // The session a functions access belonged to is gone: its save and the cycle it held.
     // (The power restore is never queued, so there is no power-on left to send into the next session.)
-    this->functions_snapshot_.discard();
-    this->functions_restore_resumes_cycle_ = false;
+    this->functions_snapshot_.reset();
+    this->functions_restore_resume_code_ = 0;
+    // A write that was waiting for an acknowledgment is lost with the session: count it as a failed
+    // attempt, so it is retried (up to the cap) or reported as failed, never dropped silently.
+    this->failFunctionsWrite();
     this->bus_gate_.release();
     this->scheduler_.reset_pending();
     this->publish_state();

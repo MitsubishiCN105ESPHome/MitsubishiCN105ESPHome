@@ -73,9 +73,14 @@ void CN105Climate::getPowerFromResponsePacket() {
 
 void CN105Climate::getSettingsFromResponsePacket() {
     this->profile_->decode_settings();
+    // Only a power the reply really carries counts (not the previous one kept for display).
+    const char* power = this->profile_->reported_power(this->data);
     // The settings read succeeded: save the power it reported. A functions access starts from this save
-    // (it stays valid until another 0x02, a settings write, a user change or a link reset makes it stale).
-    if (this->functions_snapshot_.capture(this->currentSettings, CUSTOM_MILLIS)) {
+    // (it stays valid until another 0x02, a settings write, a user change of power, or a link
+    // reset makes it stale).
+    heatpumpSettings reported = this->currentSettings;
+    reported.power = power;
+    if (this->functions_snapshot_.capture(reported, CUSTOM_MILLIS)) {
         ESP_LOGV(LOG_FUNCTIONS_TAG, "Saved unit power state (power=%s)", this->functions_snapshot_.saved().power);
     }
 }

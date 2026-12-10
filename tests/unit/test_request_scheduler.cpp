@@ -888,7 +888,8 @@ TEST(RequestSchedulerHold, SoftTimeoutWithoutHoldContinues) {
 // Uses the production register_functions_reads(), FunctionsSnapshot, BusGate and scheduler.
 // The harness only supplies what CN105Climate supplies: the send callback (buildAndSendInfoPacket),
 // the reply routing (getDataFromResponsePacket / handleHeatpumpAck) and the power restore
-// (beginFunctionsRestore / finishFunctionsRestore).
+// (beginFunctionsRestore / finishFunctionsRestore), the user change
+// (finalizeControlIfUpdated) and the read retry in loop().
 
 namespace {
 
@@ -914,7 +915,7 @@ heatpumpSettings settingsWithPower(const char* power) {
 
 class FunctionsHarness {
 public:
-    explicit FunctionsHarness(bool functionsEnabled = true, bool restoreOption = true)
+    explicit FunctionsHarness(bool functionsEnabled = true, bool restoreOption = true, uint32_t intervalMs = 0)
         : scheduler(
             [this](uint8_t code) {  // mirrors buildAndSendInfoPacket()
                 if (!this->gate.begin(BusRequestKind::INFO_REQUEST, BusExpectedResponse::DATA,
@@ -945,16 +946,17 @@ public:
         FunctionsReadHooks hooks;
         // mirrors registerHardwareSettingsRequests()
         hooks.can_read = [this](const CN105Climate&) {
-            return esphome::cn105::can_send_functions_packet(this->snapshot);
+            return !this->writePending && esphome::cn105::can_send_functions_packet(this->snapshot);
         };
+        hooks.can_continue = [this](const CN105Climate&) { return this->snapshot.can_continue_read(this->writePending); };
         hooks.on_part1 = [this](CN105Climate&) { this->respondedCodes.push_back(kPart1Code); };
         hooks.on_part2 = [this](CN105Climate&) { this->respondedCodes.push_back(kPart2Code); };
-        hooks.hold_after_part2 = [this](CN105Climate&) { return this->beginRestore(); };
+        hooks.hold_after_last = [this](CN105Climate&) { return this->beginRestore(); };
         hooks.on_timeout = [this](CN105Climate&, bool disabled) {
             if (!disabled) ++this->retryCount;     // isGetFunctions_ = true
             return this->beginRestore();
         };
-        esphome::cn105::register_functions_reads(this->scheduler, functionsEnabled, 0, hooks);
+        esphome::cn105::register_functions_reads(this->scheduler, functionsEnabled, intervalMs, hooks, this->reads);
 
         InfoRequest room("room_temp", "Room temperature", kRoomCode, 3, 0);
         room.onResponse = [this](CN105Climate&) { this->respondedCodes.push_back(kRoomCode); };
@@ -970,13 +972,29 @@ public:
         this->snapshot.capture(this->current, fakeClockMs);
     }
 
+    // Mirrors finalizeControlIfUpdated().
+    void userChange(const char* power, const char* mode) {
+        this->wanted.power = power;
+        this->wanted.mode = mode;
+        if (esphome::cn105::changes_power(this->wanted)) {
+            this->snapshot.cancel_restore();
+        }
+    }
+
     // Mirrors an out-of-cycle sendWantedSettingsDelegate(): any settings write makes the save stale.
     void outOfCycleSettingsWrite() { this->snapshot.discard(); }
 
-    // Mirrors beginFunctionsRestore(true): the saved power goes back right away, no check first.
+    // Mirrors beginFunctionsRestore(kPart2Code): the saved power goes back right away, no check first.
     bool beginRestore() {
-        const auto restore = this->snapshot.take_restore(false, fakeClockMs);   // also spends the save
+        const auto restore = this->snapshot.take_restore(    // also spends the save
+            esphome::cn105::changes_power(this->wanted), fakeClockMs);
         if (!restore.restore) return false;
+        return this->startRestore(kPart2Code);
+    }
+
+    // Mirrors startFunctionsPowerRestore().
+    bool startRestore(uint8_t resumeCode) {
+        this->resumeCode = resumeCode;
         if (!esphome::cn105::begin_claim(this->gate, functions_claim::restore_power(), fakeClockMs)) return false;
         this->timers.set(kRestoreTimer, kResponseGapMs, [this]() {
             this->restoreWrittenAtMs.push_back(fakeClockMs);   // the power-on settings write
@@ -997,7 +1015,7 @@ public:
     bool ackRestore() {
         const auto kind = this->gate.complete(BusResponse::ACK, fakeClockMs);
         if (!kind.has_value() || *kind != BusRequestKind::FUNCTIONS_RESTORE_POWER) return false;
-        this->scheduler.resume_after(kPart2Code);
+        this->scheduler.resume_after(this->resumeCode);
         this->timers.advance(kResponseGapMs);
         return true;
     }
@@ -1007,7 +1025,7 @@ public:
         fakeClockMs += BusGate::kReplyTimeoutMs;
         const auto kind = this->gate.expire(fakeClockMs);
         if (!kind.has_value() || *kind != BusRequestKind::FUNCTIONS_RESTORE_POWER) return false;
-        this->scheduler.resume_after(kPart2Code);
+        this->scheduler.resume_after(this->resumeCode);
         this->timers.advance(kResponseGapMs);
         return true;
     }
@@ -1023,6 +1041,10 @@ public:
     }
 
     CN105Climate climate;
+    esphome::cn105::FunctionsReadSupport reads;
+    wantedHeatpumpSettings wanted{};
+    bool writePending = false;
+    uint8_t resumeCode = 0;
     BusGate gate;
     FunctionsSnapshot snapshot;
     FakeTimers timers;
@@ -1289,16 +1311,17 @@ TEST(FunctionsReadsInCycle, LostPartTwoReplyRestoresThePower) {
 }
 
 TEST(FunctionsReadsInCycle, AReadGivenUpForGoodIsNotRetried) {
-    // three lost replies disable 0x20: the last timeout reports `disabled`, so no retry is requested
+    // three lost replies disable both reads: the last timeout reports `disabled`, so no retry is requested
     FunctionsHarness h(/*functionsEnabled=*/true, /*restoreOption=*/false);
     for (int cycle = 0; cycle < 3; ++cycle) {
         h.startCycle();
         ASSERT_TRUE(h.deliver(0x02));
         ASSERT_TRUE(h.fireTimeoutFor(kPart1Code));
-        ASSERT_TRUE(h.deliver(kPart2Code));
+        if (cycle < 2) ASSERT_TRUE(h.deliver(kPart2Code));
         ASSERT_TRUE(h.deliver(kRoomCode));
     }
     EXPECT_EQ(h.retryCount, 2);
+    EXPECT_EQ(h.countSent(kPart2Code), 2) << "0x22 is given up together with 0x20";
 }
 
 // --- the snapshot comes from the 0x02 right before 0x20 ---
@@ -1337,6 +1360,14 @@ TEST(FunctionsReadsInCycle, EachCycleSavesItsOwnState) {
     ASSERT_TRUE(h.deliver(kRoomCode));
     ASSERT_FALSE(h.snapshot.valid());                 // spent by the restore
     ASSERT_EQ(h.restoreWrittenAtMs.size(), 1u);
+
+    h.scheduler.disable_request(kPart1Code);          // two plain poll cycles use up the checks
+    for (int cycle = 0; cycle < 2; ++cycle) {
+        h.startCycle();
+        ASSERT_TRUE(h.deliver(0x02));
+        ASSERT_TRUE(h.deliver(kRoomCode));
+    }
+    h.reads.enable(h.scheduler);
 
     h.reported = settingsWithPower("OFF");            // the user switched it off with the remote
     h.startCycle();
@@ -1435,4 +1466,247 @@ TEST(FunctionsReadsInCycle, CycleCarriesOnWhenTheRestoreNeverFinishes) {
     h.ackRestore();
     h.timers.advance(1000);
     EXPECT_EQ(h.sentCodes, sentBefore);
+}
+
+// --- a user change during a read: only a power change cancels the restore ---
+
+TEST(FunctionsReadsInCycle, UserSetpointChangeBetweenTheReadsKeepsPartTwoAndTheRestore) {
+    FunctionsHarness h;
+    h.startCycle();
+    ASSERT_TRUE(h.deliver(0x02));
+    h.userChange(nullptr, nullptr);                   // setpoint, fan or vane
+    ASSERT_TRUE(h.deliver(kPart1Code));
+    EXPECT_EQ(h.sentCodes.back(), kPart2Code);
+    ASSERT_TRUE(h.deliver(kPart2Code));
+    EXPECT_EQ(h.restoreWrittenAtMs.size(), 1u);
+}
+
+TEST(FunctionsReadsInCycle, UserModeChangeWithoutPowerKeepsTheRestore) {
+    FunctionsHarness h;
+    h.startCycle();
+    ASSERT_TRUE(h.deliver(0x02));
+    h.userChange(nullptr, "COOL");
+    ASSERT_TRUE(h.deliver(kPart1Code));
+    ASSERT_TRUE(h.deliver(kPart2Code));
+    EXPECT_EQ(h.restoreWrittenAtMs.size(), 1u);
+}
+
+TEST(FunctionsReadsInCycle, UserPowerOffBetweenTheReadsFinishesTheReadWithoutRestoring) {
+    FunctionsHarness h;
+    h.startCycle();
+    ASSERT_TRUE(h.deliver(0x02));
+    h.userChange("OFF", nullptr);
+    ASSERT_TRUE(h.deliver(kPart1Code));
+    EXPECT_EQ(h.sentCodes.back(), kPart2Code) << "the read is not left half done";
+    ASSERT_TRUE(h.deliver(kPart2Code));
+    EXPECT_TRUE(h.restoreWrittenAtMs.empty());
+}
+
+// --- the restore follows the last functions packet actually sent ---
+
+TEST(FunctionsReadsInCycle, RestoresAfterPartOneWhenPartTwoWillNotBeSent) {
+    FunctionsHarness h;
+    h.startCycle();
+    ASSERT_TRUE(h.deliver(0x02));
+    h.scheduler.disable_request(kPart2Code);
+    ASSERT_TRUE(h.deliver(kPart1Code));
+    EXPECT_EQ(h.restoreWrittenAtMs.size(), 1u);
+    ASSERT_TRUE(h.ackRestore());
+    EXPECT_EQ(h.sentCodes.back(), kRoomCode);
+}
+
+TEST(FunctionsReadsInCycle, PartTwoFollowsPartOneEvenInsideItsOwnInterval) {
+    FunctionsHarness h(true, true, /*intervalMs=*/60000);
+    h.startCycle();
+    ASSERT_TRUE(h.deliver(0x02));
+    ASSERT_TRUE(h.deliver(kPart1Code));
+    ASSERT_TRUE(h.deliver(kPart2Code));
+    ASSERT_TRUE(h.ackRestore());
+    ASSERT_TRUE(h.deliver(kRoomCode));
+
+    h.scheduler.timer_bypass(kPart1Code);             // only 0x20 is due
+    h.sentCodes.clear();
+    h.startCycle();
+    ASSERT_TRUE(h.deliver(0x02));
+    ASSERT_TRUE(h.deliver(kPart1Code));
+    EXPECT_EQ(h.sentCodes.back(), kPart2Code);
+}
+
+// --- giving up on the reads ---
+
+TEST(FunctionsReadsInCycle, SilentPartTwoDisablesBothReads) {
+    FunctionsHarness h;
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        h.reads.enable(h.scheduler);
+        h.startCycle();
+        ASSERT_TRUE(h.deliver(0x02));
+        ASSERT_TRUE(h.deliver(kPart1Code));
+        ASSERT_TRUE(h.fireTimeoutFor(kPart2Code));
+        h.timers.advance(kResponseGapMs);
+        ASSERT_TRUE(h.ackRestore());
+        ASSERT_TRUE(h.deliver(kRoomCode));
+    }
+    EXPECT_TRUE(h.scheduler.is_disabled(kPart1Code)) << "0x20 alone must not be sent";
+    EXPECT_TRUE(h.scheduler.is_disabled(kPart2Code));
+}
+
+TEST(FunctionsReadsInCycle, SilentUnitGetsThreeAttemptsDespiteTheAutomaticRetry) {
+    FunctionsHarness h;
+    for (int cycle = 0; cycle < 8; ++cycle) {
+        h.reads.enable(h.scheduler);                  // loop() before a retry cycle
+        h.startCycle();
+        ASSERT_TRUE(h.deliver(0x02));
+        if (h.sentCodes.back() == kPart1Code) {
+            ASSERT_TRUE(h.fireTimeoutFor(kPart1Code));
+            h.timers.advance(kResponseGapMs);
+            ASSERT_TRUE(h.ackRestore());
+        }
+        ASSERT_TRUE(h.deliver(kRoomCode));
+    }
+    EXPECT_EQ(h.countSent(kPart1Code), 3);
+    EXPECT_EQ(h.countSent(kPart2Code), 0);
+}
+
+TEST(FunctionsReadsInCycle, TheUserCanAskAgainAfterTheReadsWereGivenUp) {
+    FunctionsHarness h;
+    h.reads.give_up(h.scheduler);
+    h.reads.enable(h.scheduler);
+    EXPECT_TRUE(h.scheduler.is_disabled(kPart1Code));
+    h.reads.user_request(h.scheduler);
+    h.reads.enable(h.scheduler);
+    EXPECT_FALSE(h.scheduler.is_disabled(kPart1Code));
+    EXPECT_FALSE(h.scheduler.is_disabled(kPart2Code));
+}
+
+TEST(FunctionsReadsInCycle, NoReadWhileAWriteIsPending) {
+    FunctionsHarness h;
+    h.writePending = true;
+    h.startCycle();
+    ASSERT_TRUE(h.deliver(0x02));
+    EXPECT_EQ(h.sentCodes.back(), kRoomCode);
+}
+
+TEST(FunctionsReadsInCycle, NoLonePartTwoWhileAWriteIsPendingWithTheOptionOff) {
+    FunctionsHarness h(/*functionsEnabled=*/true, /*restoreOption=*/false);
+    h.writePending = true;
+    h.startCycle();
+    ASSERT_TRUE(h.deliver(0x02));
+    EXPECT_EQ(h.sentCodes.back(), kRoomCode);
+}
+
+TEST(FunctionsReadsInCycle, AUserRequestGetsThreeAttemptsAgain) {
+    FunctionsHarness h(/*functionsEnabled=*/true, /*restoreOption=*/false);
+    auto failingCycle = [&h]() {
+        h.reads.enable(h.scheduler);
+        h.startCycle();
+        ASSERT_TRUE(h.deliver(0x02));
+        ASSERT_TRUE(h.fireTimeoutFor(kPart1Code));
+        if (!h.scheduler.is_disabled(kPart2Code)) ASSERT_TRUE(h.deliver(kPart2Code));
+        ASSERT_TRUE(h.deliver(kRoomCode));
+    };
+    for (int i = 0; i < 3; ++i) failingCycle();
+    ASSERT_TRUE(h.scheduler.is_disabled(kPart1Code));
+    h.reads.user_request(h.scheduler);
+    failingCycle();
+    EXPECT_FALSE(h.scheduler.is_disabled(kPart1Code));
+}
+
+// --- nothing is checked after the restore ---
+
+TEST(FunctionsReadsInCycle, LaterSettingsRepliesAreNeverActedOn) {
+    // an IR power-off after the restore must not be undone: the next replies are plain polls
+    FunctionsHarness h;
+    h.startCycle();
+    ASSERT_TRUE(h.deliver(0x02));
+    ASSERT_TRUE(h.deliver(kPart1Code));
+    ASSERT_TRUE(h.deliver(kPart2Code));
+    ASSERT_TRUE(h.ackRestore());
+    ASSERT_TRUE(h.deliver(kRoomCode));
+    h.scheduler.disable_request(kPart1Code);
+    h.scheduler.disable_request(kPart2Code);
+    h.reported = settingsWithPower("OFF");
+    for (int cycle = 0; cycle < 3; ++cycle) {
+        h.startCycle();
+        ASSERT_TRUE(h.deliver(0x02));
+        EXPECT_FALSE(h.scheduler.is_held());
+        ASSERT_TRUE(h.deliver(kRoomCode));
+    }
+    EXPECT_EQ(h.restoreWrittenAtMs.size(), 1u);
+}
+
+// ════════════════════════════════════════════════════════════════
+// WRITE retries
+// ════════════════════════════════════════════════════════════════
+
+TEST(FunctionsWriteRetry, ThreeAttemptsAPollCycleApart) {
+    esphome::cn105::FunctionsWriteRetry retry;
+    retry.requested();
+    for (int attempt = 1; attempt < 3; ++attempt) {
+        EXPECT_TRUE(retry.failed());
+        EXPECT_FALSE(retry.may_start()) << "a poll cycle comes first";
+        retry.cycle_started();
+        EXPECT_TRUE(retry.may_start());
+    }
+    EXPECT_FALSE(retry.failed());
+    EXPECT_TRUE(retry.may_start()) << "the next write is not held back";
+}
+
+TEST(FunctionsWriteRetry, ANewRequestGetsAllItsAttempts) {
+    esphome::cn105::FunctionsWriteRetry retry;
+    EXPECT_TRUE(retry.failed());
+    EXPECT_TRUE(retry.failed());
+    retry.requested();
+    EXPECT_TRUE(retry.failed());
+    EXPECT_TRUE(retry.failed());
+    EXPECT_FALSE(retry.failed());
+}
+
+TEST(FunctionsReadsInCycle, FailedReadAttemptsAreCountedForThePairNotPerRequest) {
+    // 0x20 fails, 0x20 gets through but 0x22 fails, 0x20 fails again: three failed attempts, even
+    // though neither request failed three times on its own
+    FunctionsHarness h(/*functionsEnabled=*/true, /*restoreOption=*/false);
+    h.reads.enable(h.scheduler);
+    h.startCycle();                                          // attempt 1: 0x20 silent
+    ASSERT_TRUE(h.deliver(0x02));
+    ASSERT_TRUE(h.fireTimeoutFor(kPart1Code));
+    ASSERT_TRUE(h.deliver(kPart2Code));
+    ASSERT_TRUE(h.deliver(kRoomCode));
+
+    h.reads.enable(h.scheduler);
+    h.startCycle();                                          // attempt 2: 0x22 silent
+    ASSERT_TRUE(h.deliver(0x02));
+    ASSERT_TRUE(h.deliver(kPart1Code));
+    ASSERT_TRUE(h.fireTimeoutFor(kPart2Code));
+    ASSERT_TRUE(h.deliver(kRoomCode));
+    ASSERT_FALSE(h.scheduler.is_disabled(kPart1Code));
+
+    h.reads.enable(h.scheduler);
+    h.startCycle();                                          // attempt 3: 0x20 silent
+    ASSERT_TRUE(h.deliver(0x02));
+    ASSERT_TRUE(h.fireTimeoutFor(kPart1Code));
+    EXPECT_TRUE(h.scheduler.is_disabled(kPart1Code));
+    EXPECT_TRUE(h.scheduler.is_disabled(kPart2Code));
+}
+
+TEST(FunctionsReadsInCycle, AReadThatGetsThroughClearsTheFailedAttempts) {
+    FunctionsHarness h(/*functionsEnabled=*/true, /*restoreOption=*/false);
+    for (int i = 0; i < 2; ++i) {
+        h.reads.enable(h.scheduler);
+        h.startCycle();
+        ASSERT_TRUE(h.deliver(0x02));
+        ASSERT_TRUE(h.fireTimeoutFor(kPart1Code));
+        ASSERT_TRUE(h.deliver(kPart2Code));
+        ASSERT_TRUE(h.deliver(kRoomCode));
+    }
+    h.reads.enable(h.scheduler);
+    h.startCycle();                                          // a good read
+    ASSERT_TRUE(h.deliver(0x02));
+    ASSERT_TRUE(h.deliver(kPart1Code));
+    ASSERT_TRUE(h.deliver(kPart2Code));
+    ASSERT_TRUE(h.deliver(kRoomCode));
+    h.reads.enable(h.scheduler);
+    h.startCycle();
+    ASSERT_TRUE(h.deliver(0x02));
+    ASSERT_TRUE(h.fireTimeoutFor(kPart1Code));
+    EXPECT_FALSE(h.scheduler.is_disabled(kPart1Code)) << "the count started again";
 }

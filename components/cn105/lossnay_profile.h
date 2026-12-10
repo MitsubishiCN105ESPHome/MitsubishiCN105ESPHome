@@ -18,6 +18,7 @@ class LossnayProfile final : public Cn105ProtocolProfile {
     const char* mode_setting(const char* setting) const override;
     const char* fan_setting(const char* setting) const override;
     void decode_settings() override;
+    const char* reported_power(const uint8_t* data) const override { return LossnayProtocol::reported_power(data); }
     void decode_status() override;
     bool decode_submode() override;
     void encode_control(uint8_t* packet) override;

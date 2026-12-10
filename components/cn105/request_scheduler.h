@@ -108,6 +108,18 @@ namespace esphome {
         void enable_request(uint8_t code);
 
         /**
+         * @brief Forget the soft failures of a request, so it gets its full number of attempts again
+         * @param code The request code
+         */
+        void reset_failures(uint8_t code);
+
+        /**
+         * @brief Is the request with this code disabled?
+         * @return true when disabled or not registered
+         */
+        bool is_disabled(uint8_t code) const;
+
+        /**
          * @brief Bypass the interval timer of a request by its code
          * @param code The request code to bypass
          */

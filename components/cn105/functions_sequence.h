@@ -8,9 +8,15 @@
 ///   WRITE (own sequence):      0x02 -> part 1 -> part 2 -> [power restore]
 ///
 /// The power is saved from the settings read (0x02) right before the access. The power restore is a plain
-/// power-on settings write sent right after the last functions packet is answered,
+/// power-on settings write sent right after the last functions packet actually sent is answered,
 /// and also after ANY failure in the sequence (lost reply or ack): the unit is assumed to have been switched
-/// off by the access. A failed sequence is tried again on the next cycle. A failed save aborts the sequence.
+/// off by the access. Nothing is checked afterwards: the sequence stays tight, so a power change made meanwhile
+/// (IR remote) is never overridden.
+/// A failed read is retried on the next cycle, a failed write (or save) after the next poll cycle, each
+/// FUNCTIONS_MAX_ATTEMPTS times in total (FunctionsReadSupport, FunctionsWriteRetry), then given up.
+/// A read or write that was given up is not started again by itself, only by a new user request. A write
+/// attempt is always both parts, never one alone: a failure of either part restores the power and counts as
+/// one failed attempt.
 ///
 /// Every step follows the bus discipline of bus_gate.h: send packet -> wait for its reply or timeout ->
 /// send the next packet, each step claiming the bus in the call that handled the previous reply or timeout.
@@ -21,6 +27,8 @@
 
 #include <cstdint>
 #include <functional>
+#include <utility>
+#include <vector>
 #include "bus_gate.h"
 #include "cn105_types.h"
 #include "functions_restore.h"
@@ -36,10 +44,10 @@ namespace esphome::cn105 {
 static_assert(FUNCTIONS_HOLD_TIMEOUT_MS > BusGate::kReplyTimeoutMs,
               "the cycle hold must outlast the bus reply timeout (see bus_gate.h)");
 
-/// canSend guard of EVERY functions packet: reads 0x20/0x22 and writes 0x1F/0x21.
-/// With the restore option on, a functions packet goes out only while the power is saved from the
-/// immediately previous settings read (0x02), so that the power restored is the real one. That save is
-/// made stale by another 0x02, an out-of-cycle settings write, a user change or a link reset (discard()).
+/// canSend guard of the FIRST packet of an access: 0x20 (read) and 0x1F (write).
+/// With the restore option on, an access starts only while the power is saved from the immediately
+/// previous settings read (0x02), so that the power restored is the real one. That save is made stale by
+/// another 0x02, an out-of-cycle settings write, a user change of power, or a link reset.
 /// With the option off there is no power logic: always allowed.
 inline bool can_send_functions_packet(const FunctionsSnapshot& snapshot) {
     return snapshot.can_access();
@@ -49,14 +57,66 @@ inline bool can_send_functions_packet(const FunctionsSnapshot& snapshot) {
 // READ: the functions requests in the poll cycle
 // ════════════════════════════════════════════════════════════════
 
+/// Whether the functions reads have been given up on (declined, or unanswered too often).
+/// 0x20 and 0x22 are always given up together: 0x20 alone would switch the unit off for half an answer.
+/// Failed read attempts are counted for the pair, not per request: FUNCTIONS_MAX_ATTEMPTS failed
+/// attempts in a row (0x20 or 0x22 unanswered), cleared by a read that got through 0x22.
+class FunctionsReadSupport {
+public:
+    /// A read attempt failed. @return true when the reads have to be given up now
+    bool failed() {
+        this->attempt_failed_ = true;
+        return ++this->failures_ >= FUNCTIONS_MAX_ATTEMPTS;
+    }
+    /// 0x20 got its reply: a new attempt begins.
+    void part1_answered() { this->attempt_failed_ = false; }
+    /// 0x22 got its reply. The count restarts only if 0x20 got through as well.
+    void succeeded() {
+        if (!this->attempt_failed_) {
+            this->failures_ = 0;
+        }
+    }
+    void give_up(RequestScheduler& scheduler) {
+        this->given_up_ = true;
+        scheduler.disable_request(FUNCTIONS_GET_PART1);
+        scheduler.disable_request(FUNCTIONS_GET_PART2);
+    }
+    /// The user asked for a read (get button): try again even after giving up.
+    void user_request(RequestScheduler& scheduler) {
+        this->given_up_ = false;
+        this->failures_ = 0;
+        scheduler.reset_failures(FUNCTIONS_GET_PART1);
+        scheduler.reset_failures(FUNCTIONS_GET_PART2);
+    }
+    /// Before the cycle that serves a read request or a retry: enable both reads, unless given up.
+    void enable(RequestScheduler& scheduler) const {
+        if (this->given_up_) {
+            return;
+        }
+        for (uint8_t code : {FUNCTIONS_GET_PART1, FUNCTIONS_GET_PART2}) {
+            scheduler.enable_request(code);
+            scheduler.timer_bypass(code);
+        }
+    }
+
+private:
+    bool given_up_ = false;
+    bool attempt_failed_ = false;
+    uint8_t failures_ = 0;
+};
+
 struct FunctionsReadHooks {
-    /// Both reads are skipped while this is false. Owner: can_send_functions_packet(snapshot), i.e. the
-    /// restore option is off, or the immediately previous settings read (0x02) succeeded.
+    /// 0x20, and so the whole read, is skipped while this is false. Owner: no write is pending, and
+    /// can_send_functions_packet(snapshot).
     std::function<bool(const CN105Climate&)> can_read;
+    /// 0x22 is skipped while this is false. Owner: snapshot.can_continue_read(), i.e. 0x20 went out
+    /// (or the option is off and no write is pending).
+    std::function<bool(const CN105Climate&)> can_continue;
     std::function<void(CN105Climate&)> on_part1;
     std::function<void(CN105Climate&)> on_part2;
-    /// After part 2 is answered: return true to hold the cycle while the power is restored.
-    std::function<bool(CN105Climate&)> hold_after_part2;
+    /// After the last read actually sent is answered (0x22, or 0x20 when 0x22 will not follow): return
+    /// true to hold the cycle while the power is restored.
+    std::function<bool(CN105Climate&)> hold_after_last;
     /// A read got no reply (soft timeout): the sequence failed. Retry it next cycle, and return true
     /// to hold the cycle while the power is restored. `disabled`: the read was just given up for good.
     std::function<bool(CN105Climate&, bool disabled)> on_timeout;
@@ -65,22 +125,44 @@ struct FunctionsReadHooks {
 /// Register 0x20 and 0x22. Call it right AFTER registering the settings request (0x02):
 /// requests are sent in registration order, so the reads start the cycle right behind the
 /// settings read whose reply the power is saved from.
+/// `scheduler` and `support` are kept by reference: both must outlive the registered requests.
 inline void register_functions_reads(RequestScheduler& scheduler, bool enabled, uint32_t interval_ms,
-                                     const FunctionsReadHooks& hooks) {
+                                     const FunctionsReadHooks& hooks, FunctionsReadSupport& support) {
+    const auto on_timeout = [&scheduler, &support, notify = hooks.on_timeout](CN105Climate& self, bool disabled) {
+        disabled = support.failed() || disabled;
+        if (disabled) {
+            support.give_up(scheduler);
+        }
+        return notify && notify(self, disabled);
+    };
+
     InfoRequest part1("functions1", "Functions Part 1", FUNCTIONS_GET_PART1, 3,
                       FUNCTIONS_READ_SOFT_TIMEOUT_MS, interval_ms, LOG_FUNCTIONS_TAG);
     part1.canSend = hooks.can_read;
-    part1.onResponse = hooks.on_part1;
-    part1.onTimeout = hooks.on_timeout;
+    part1.onResponse = [&support, on_part1 = hooks.on_part1](CN105Climate& self) {
+        support.part1_answered();
+        if (on_part1) on_part1(self);
+    };
+    part1.holdNext = [&scheduler, hold = hooks.hold_after_last](CN105Climate& self) {
+        if (scheduler.is_disabled(FUNCTIONS_GET_PART2)) {
+            return hold && hold(self);  // 0x20 was the last packet of this read
+        }
+        scheduler.timer_bypass(FUNCTIONS_GET_PART2);  // 0x22 follows 0x20, whatever its own interval says
+        return false;
+    };
+    part1.onTimeout = on_timeout;
     part1.hold_timeout_ms = FUNCTIONS_HOLD_TIMEOUT_MS;
     scheduler.register_request(part1);
 
     InfoRequest part2("functions2", "Functions Part 2", FUNCTIONS_GET_PART2, 3,
                       FUNCTIONS_READ_SOFT_TIMEOUT_MS, interval_ms, LOG_FUNCTIONS_TAG);
-    part2.canSend = hooks.can_read;
-    part2.onResponse = hooks.on_part2;
-    part2.holdNext = hooks.hold_after_part2;
-    part2.onTimeout = hooks.on_timeout;
+    part2.canSend = hooks.can_continue;
+    part2.onResponse = [&support, on_part2 = hooks.on_part2](CN105Climate& self) {
+        support.succeeded();
+        if (on_part2) on_part2(self);
+    };
+    part2.holdNext = hooks.hold_after_last;
+    part2.onTimeout = on_timeout;
     part2.hold_timeout_ms = FUNCTIONS_HOLD_TIMEOUT_MS;
     scheduler.register_request(part2);
 
@@ -89,6 +171,81 @@ inline void register_functions_reads(RequestScheduler& scheduler, bool enabled, 
         scheduler.disable_request(FUNCTIONS_GET_PART2);
     }
 }
+
+// ════════════════════════════════════════════════════════════════
+// WRITE: values the user changed
+// ════════════════════════════════════════════════════════════════
+
+/// The function values the user changed and that are not written yet (or not acknowledged). A read reply
+/// overwrites the whole functions buffer with what the unit holds, so these are put back on top of it:
+/// without that, a write that is pending or retried would send the old values and report success.
+class FunctionsEdits {
+public:
+    void add(int code, int value) {
+        for (auto& edit : this->edits_) {
+            if (edit.first == code) {
+                edit.second = value;
+                return;
+            }
+        }
+        this->edits_.emplace_back(code, value);
+    }
+    /// Put the edits on top of freshly decoded values. `Functions` needs `bool setValue(int, int)`.
+    template <class Functions>
+    void apply(Functions& functions) const {
+        for (const auto& edit : this->edits_) {
+            functions.setValue(edit.first, edit.second);
+        }
+    }
+    /// A write starts with the edits made so far.
+    void begin_write() { this->sent_ = this->edits_.size(); }
+    /// The write was acknowledged: its edits are in the unit now. Edits made since stay.
+    void write_done() {
+        this->edits_.erase(this->edits_.begin(), this->edits_.begin() + this->sent_);
+        this->sent_ = 0;
+    }
+    /// The write was given up: show what the unit holds.
+    void clear() {
+        this->edits_.clear();
+        this->sent_ = 0;
+    }
+    bool empty() const { return this->edits_.empty(); }
+
+private:
+    std::vector<std::pair<int, int>> edits_;
+    size_t sent_ = 0;
+};
+
+// ════════════════════════════════════════════════════════════════
+// WRITE: retries
+// ════════════════════════════════════════════════════════════════
+
+/// How often a failed write is tried again. A poll cycle runs between two attempts, so a unit that
+/// keeps failing neither gets back to back writes nor stalls the polling.
+class FunctionsWriteRetry {
+public:
+    /// The user asked for a write: a full set of attempts.
+    void requested() {
+        this->failures_ = 0;
+        this->waiting_ = false;
+    }
+    /// An attempt failed. @return true to try again, false to give the write up
+    bool failed() {
+        if (++this->failures_ >= FUNCTIONS_MAX_ATTEMPTS) {
+            this->requested();
+            return false;
+        }
+        this->waiting_ = true;
+        return true;
+    }
+    void succeeded() { this->requested(); }
+    void cycle_started() { this->waiting_ = false; }
+    bool may_start() const { return !this->waiting_; }
+
+private:
+    uint8_t failures_ = 0;
+    bool waiting_ = false;
+};
 
 // ════════════════════════════════════════════════════════════════
 // WRITE: bus claims of each step

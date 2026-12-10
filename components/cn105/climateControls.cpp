@@ -127,8 +127,11 @@ void CN105Climate::finalizeControlIfUpdated(bool updated) {
     if (!updated) {
         return;
     }
-    // an explicit user change always wins
-    this->functions_snapshot_.discard();
+    // A user change of power wins over the functions power restore. Anything else (setpoint,
+    // fan, vanes) leaves it alone.
+    if (cn105::changes_power(this->wantedSettings)) {
+        this->functions_snapshot_.cancel_restore();
+    }
     ESP_LOGD(LOG_ACTION_EVT_TAG, "clim.control() -> User changed something...");
     logCheckWantedSettingsMutex(this->wantedSettings);
     this->wantedSettings.hasChanged = true;

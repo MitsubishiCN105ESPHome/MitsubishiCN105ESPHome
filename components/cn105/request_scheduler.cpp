@@ -52,6 +52,22 @@ void RequestScheduler::enable_request(uint8_t code) {
     }
 }
 
+void RequestScheduler::reset_failures(uint8_t code) {
+    for (auto& req : requests_) {
+        if (req.code == code) {
+            req.failures = 0;
+            break;
+        }
+    }
+}
+
+bool RequestScheduler::is_disabled(uint8_t code) const {
+    for (const auto& req : requests_) {
+        if (req.code == code) return req.disabled;
+    }
+    return true;
+}
+
 void RequestScheduler::timer_bypass(uint8_t code) {
     for (auto& req : requests_) {
         if (req.code == code) {

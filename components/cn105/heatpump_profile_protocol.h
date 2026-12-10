@@ -172,6 +172,10 @@ struct HeatPumpProtocol {
             wanted.wideVane = current.wideVane;
         return wanted.wideVane;
     }
+    static const char* reported_power(const uint8_t* data) {
+        const auto power = cn105_protocol::lookup_value_opt(POWER_MAP, POWER, 2, data[3]);
+        return power ? *power : nullptr;
+    }
     static void encode_control(uint8_t* packet, wantedHeatpumpSettings& wanted, const heatpumpSettings& current,
                                bool encoding_b, bool special_table, bool wide_adjust, bool split_horizontal) {
         const auto field = [&](const char* value, const char** names, const uint8_t* bytes,

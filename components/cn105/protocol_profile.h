@@ -28,6 +28,9 @@ class Cn105ProtocolProfile {
     virtual const char* fan_setting(const char* setting) const = 0;
     virtual const char* wide_vane_setting() { return nullptr; }
     virtual void decode_settings() = 0;
+    /// The power in a settings reply, or nullptr when the byte is not a value we know. decode_settings()
+    /// then keeps showing the previous power, which must not be saved or restored as if it were reported.
+    virtual const char* reported_power(const uint8_t* data) const = 0;
     virtual void decode_status() = 0;
     virtual heatpumpStatus decode_room_status(const uint8_t* data, const heatpumpStatus& previous) const;
     virtual std::string decode_error(const uint8_t* data) const { return CommonProtocol::decode_error(data); }

@@ -143,6 +143,9 @@ static const uint8_t FUNCTIONS_GET_PART2 = 0x22;
 // access and sent back right after the last functions packet (or after any failure in the sequence).
 // A saved state that was never restored is dropped after this long.
 static const uint32_t FUNCTIONS_SNAPSHOT_MAX_AGE_MS = 10000;
+// A functions read or write is attempted this many times in a row, with a poll cycle between attempts,
+// before it is given up.
+static const uint8_t FUNCTIONS_MAX_ATTEMPTS = 3;
 // Soft timeout of the functions reads (0x20/0x22): a unit that does not answer must not stall the
 // cycle until the cycle timeout.
 static const uint32_t FUNCTIONS_READ_SOFT_TIMEOUT_MS = 1000;

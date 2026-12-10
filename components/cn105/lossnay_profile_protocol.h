@@ -86,6 +86,11 @@ class LossnayProtocol {
         if (std::strcmp(setting, "4") == 0) return climate::CLIMATE_FAN_HIGH;
         return std::nullopt;
     }
+    static const char* reported_power(const uint8_t* data) {
+        const auto raw = cn105_protocol::decode_lossnay_settings(data);
+        const auto power = cn105_protocol::lookup_value_opt(POWER_MAP, POWER, 2, raw.power);
+        return power ? *power : nullptr;
+    }
     static heatpumpSettings decode_settings(const uint8_t* data, const heatpumpSettings& previous) {
         heatpumpSettings settings{};
         const auto raw = cn105_protocol::decode_lossnay_settings(data);

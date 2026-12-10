@@ -406,7 +406,7 @@ namespace esphome {
         // Returns true when the bytes were written. On false the link has been reset
         // (reconnectUART) and the bus claim released; the CALLER keeps its own intent queued,
         // except for steps of a functions sequence (power restore included) which are never queued:
-        // the sequence is tried again as a whole on the next cycle.
+        // a read or write is tried again as a whole (a limited number of times).
         bool writePacket(uint8_t* packet, int length, bool checkIsActive = true);
         void prepareInfoPacket(uint8_t* packet, int length);
         void prepareSetPacket(uint8_t* packet, int length);
@@ -549,19 +549,38 @@ namespace esphome {
         // read and write sequences lives in functions_sequence.h.
         //   read:  0x02 (save) -> 0x20 -> 0x22 -> power-on write -> rest of the cycle
         //   write: 0x02 (save) -> part 1 -> part 2 -> power-on write
-        // Any failure in between restores the power too; a failed read/write is retried next cycle,
-        // a failed save aborts the sequence.
+        // Any failure in between restores the power too. Nothing is checked afterwards: the sequence is
+        // kept tight so that a power change made meanwhile (IR remote) is never overridden.
+        // A failed save aborts the sequence.
         cn105::FunctionsSnapshot functions_snapshot_;
-        // The restore was started from the cycle (a read): its ack resumes the cycle.
-        bool functions_restore_resumes_cycle_ = false;
+        cn105::FunctionsReadSupport functions_reads_;
+        cn105::FunctionsWriteRetry functions_write_retry_;
+        // Function values the user changed that the unit does not hold yet: put back over every read reply
+        cn105::FunctionsEdits functions_edits_;
+        // The request that holds the cycle for the restore in flight: its ack resumes the cycle after it.
+        // 0 when no cycle is waiting (a write).
+        uint8_t functions_restore_resume_code_ = 0;
         // Send the saved power right away.
         // @return true when a power-on write was started (its ack calls finishFunctionsRestore());
         //         false when there is nothing to restore (nothing saved, was off, option off)
-        bool beginFunctionsRestore(bool resumeCycle);
+        bool beginFunctionsRestore(uint8_t resumeCode);
+        bool startFunctionsPowerRestore(const char* power, uint8_t resumeCode);
+        // The functions sensor said "Operation pending, please wait." and the operation was given up:
+        // show "Operation failed." instead. @param keep  keep it through the next read (the read-back
+        // of a failed write), which would otherwise replace it with the values read
+        void publishFunctionsFailed(bool keep);
+        bool functions_failed_text_kept_ = false;
+        // A new functions write from the user (set button, hardware setting)
+        void requestFunctionsWrite();
+        // An attempt at a write failed: ask for another one, or give the write up. Counts an attempt once,
+        // however many handlers notice the failure (a failed write, a bus timeout, a link reset).
+        void failFunctionsWrite();
+        // A write attempt has started and has not ended yet (completed or failed)
+        bool functions_write_in_flight_ = false;
         void finishFunctionsRestore();
         // End of a write sequence: restore the power, then read the functions back
         void completeFunctionsWrite();
-        // A failure in a write sequence: restore the power and try the write again next cycle
+        // A failure in a write sequence: restore the power, and count the failed attempt
         void abortFunctionsWrite();
         // Write a settings packet that sets the power and nothing else, right now (not queued)
         void writeFunctionsPowerRestore(const char* power);

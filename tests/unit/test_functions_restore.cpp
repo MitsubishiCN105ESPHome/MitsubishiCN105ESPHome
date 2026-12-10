@@ -4,10 +4,10 @@
 ///
 /// Reading or writing Function Settings can switch some units off (#784). With
 /// restore_state_after_functions on, every settings reply (0x02) saves the power it reported; a
-/// functions packet may go out only while that save is valid (the immediately previous 0x02
+/// functions access may start only while that save is valid (the immediately previous 0x02
 /// succeeded and nothing changed the power since); and right after the last functions packet, or
 /// after any failure of the sequence, the saved power goes back if it was ON. The access is
-/// assumed to have switched the unit off: there is no check first.
+/// assumed to have switched the unit off: there is no check first or afterwards.
 /// With the option off none of this happens. Time is passed in, so every limit is tested with
 /// explicit timestamps.
 #include <gtest/gtest.h>
@@ -15,6 +15,7 @@
 #include <utility>
 #include "functions_restore.h"
 #include "functions_sequence.h"
+#include "heatpump_profile_protocol.h"
 
 using esphome::cn105::before_info_request;
 using esphome::cn105::BusGate;
@@ -166,7 +167,7 @@ TEST(FunctionsSnapshotRestore, IsOneShot) {
     EXPECT_FALSE(snap.take_restore(false, kStartMs + 600).restore);
 }
 
-TEST(FunctionsSnapshotRestore, UserChangeWinsAndSpendsTheSnapshot) {
+TEST(FunctionsSnapshotRestore, UserPowerOrModeChangeWinsAndSpendsTheSnapshot) {
     FunctionsSnapshot snap = enabledSnapshot();
     ASSERT_TRUE(snap.capture(unitOn(), kStartMs));
     EXPECT_FALSE(snap.take_restore(/*user_change_pending=*/true, kStartMs + 500).restore);
@@ -243,10 +244,10 @@ TEST(FunctionsSnapshotStale, ASettingsWriteInBetweenDropsTheSave) {
     EXPECT_FALSE(snap.take_restore(false, kStartMs + 500).restore);
 }
 
-TEST(FunctionsSnapshotStale, UserDiscardWins) {
+TEST(FunctionsSnapshotStale, UserPowerOrModeChangeCancelsTheRestore) {
     FunctionsSnapshot snap = enabledSnapshot();
     ASSERT_TRUE(snap.capture(unitOn(), kStartMs));
-    snap.discard();                                            // finalizeControlIfUpdated()
+    snap.cancel_restore();                                     // finalizeControlIfUpdated()
     EXPECT_FALSE(snap.take_restore(false, kStartMs + 500).restore);
 }
 
@@ -291,7 +292,7 @@ TEST(FunctionsSaveGuard, AReplyWithoutPowerClosesAnEarlierGoodOne) {
     EXPECT_FALSE(esphome::cn105::can_send_functions_packet(snap));
 }
 
-TEST(FunctionsSaveGuard, ASettingsWriteOrAUserChangeClosesIt) {
+TEST(FunctionsSaveGuard, ASettingsWriteClosesIt) {
     FunctionsSnapshot snap = enabledSnapshot();
     snap.capture(unitOn(), kStartMs);
     snap.discard();
@@ -492,4 +493,29 @@ TEST(FunctionsSetSequence, TheRestoreIsAForcedWriteNotAQueuedOne) {
     BusGate gate;
     ASSERT_TRUE(esphome::cn105::begin_claim(gate, claim::part2(), kStartMs));
     EXPECT_FALSE(esphome::cn105::begin_claim(gate, claim::restore_power(), kStartMs + 100));
+}
+
+// ----------------------------------------------------------------------------
+// What counts as a user change, and what a reply really reports
+// ----------------------------------------------------------------------------
+
+TEST(FunctionsUserChange, OnlyPowerCounts) {
+    wantedHeatpumpSettings wanted{};
+    wanted.temperature = 22.0f;
+    wanted.fan = "2";
+    EXPECT_FALSE(esphome::cn105::changes_power(wanted));
+    wanted.mode = "COOL";
+    EXPECT_FALSE(esphome::cn105::changes_power(wanted)) << "a mode alone does not say what the power should be";
+    wanted.power = "OFF";
+    EXPECT_TRUE(esphome::cn105::changes_power(wanted));
+}
+
+TEST(FunctionsReportedPower, AnUnknownByteIsNotAPower) {
+    uint8_t data[16] = {};
+    data[3] = 0x01;
+    EXPECT_STREQ(esphome::cn105::HeatPumpProtocol::reported_power(data), "ON");
+    data[3] = 0x00;
+    EXPECT_STREQ(esphome::cn105::HeatPumpProtocol::reported_power(data), "OFF");
+    data[3] = 0x7F;
+    EXPECT_EQ(esphome::cn105::HeatPumpProtocol::reported_power(data), nullptr);
 }

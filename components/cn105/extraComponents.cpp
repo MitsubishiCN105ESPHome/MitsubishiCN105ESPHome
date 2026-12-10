@@ -153,10 +153,12 @@ void CN105Climate::set_functions_get_button(FunctionsButton* Button) {
         ESP_LOGI(LOG_CYCLE_TAG, "Retrieving functions");
 
         if (this->Functions_sensor_ != nullptr) {
+            this->functions_failed_text_kept_ = false;
             this->Functions_sensor_->publish_state("Operation pending, please wait.");
         }
 
         // Request function settings from the heat pump.
+        this->functions_reads_.user_request(this->scheduler_);
         this->isGetFunctions_ = true;
 
         // The response is handled in heatpumpFunctions.cpp
@@ -176,13 +178,15 @@ void CN105Climate::set_functions_set_button(FunctionsButton* Button) {
 
         ESP_LOGI(LOG_CYCLE_TAG, "Setting code %i to value %i", this->functions_code_, this->functions_value_);
         this->functions.setValue(this->functions_code_, this->functions_value_);
+        this->functions_edits_.add(this->functions_code_, this->functions_value_);
 
         if (this->Functions_sensor_ != nullptr) {
+            this->functions_failed_text_kept_ = false;
             this->Functions_sensor_->publish_state("Operation pending, please wait.");
         }
 
         // Now send the codes.
-        this->isSetFunctions_ = true;
+        this->requestFunctionsWrite();
 
         });
 }
@@ -310,8 +314,9 @@ void CN105Climate::add_hardware_setting(HardwareSettingSelect* setting) {
 
         // Update internal structure
         this->functions.setValue(setting->get_code(), int_value);
+        this->functions_edits_.add(setting->get_code(), int_value);
 
         // Trigger write to device
-        this->isSetFunctions_ = true;
+        this->requestFunctionsWrite();
         });
 }

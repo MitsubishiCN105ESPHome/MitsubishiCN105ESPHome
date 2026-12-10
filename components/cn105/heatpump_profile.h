@@ -16,6 +16,7 @@ class HeatPumpProfile final : public Cn105ProtocolProfile {
     const char* fan_setting(const char* setting) const override;
     const char* wide_vane_setting() override;
     void decode_settings() override;
+    const char* reported_power(const uint8_t* data) const override { return HeatPumpProtocol::reported_power(data); }
     void decode_status() override;
     bool decode_submode() override;
     void decode_hvac_options() override;

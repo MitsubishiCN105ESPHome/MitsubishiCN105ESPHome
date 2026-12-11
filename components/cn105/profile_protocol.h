@@ -51,14 +51,32 @@ struct CommonProtocol {
         return true;
     }
 
+    // Error from a 0x04 payload. data[4] and data[5] hold Mitsubishi's 4-digit check code
+    // as hex digits: 0x25 0x02 is check code 2502.
     static std::string decode_error(const uint8_t* data) {
         // Bit 7 announces error-reporting availability, rather than an error.
         const uint8_t code = data[4] & 0x7F;
         const uint8_t sub = data[5];
         if (code == 0 && sub == 0) return "No Error";
-        char buffer[32];
-        std::snprintf(buffer, sizeof(buffer), "Error 0x%02X sub 0x%02X", code, sub);
+        char buffer[8];
+        std::snprintf(buffer, sizeof(buffer), "%02X%02X", code, sub);
         return buffer;
+    }
+
+    // Two-character check code (P5, E6) that data[6] of a 0x04 payload may hold, as described
+    // in muart-group's notes on 0x04 (not yet validated on a unit with a fault): the upper
+    // 3 bits pick from "AbEFJLPU", the lower 5 bits from "0123456789ABCDEFOHJLPU".
+    // Writes the two characters and a terminator to out; false for 0x00 (no code) or a
+    // lower index past the alphabet.
+    static bool decode_two_char_code(uint8_t value, char out[3]) {
+        static constexpr char FIRST[] = "AbEFJLPU";
+        static constexpr char SECOND[] = "0123456789ABCDEFOHJLPU";
+        const uint8_t second = value & 0x1F;
+        if (value == 0 || second >= sizeof(SECOND) - 1) return false;
+        out[0] = FIRST[value >> 5];
+        out[1] = SECOND[second];
+        out[2] = '\0';
+        return true;
     }
 };
 

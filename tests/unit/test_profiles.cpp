@@ -484,9 +484,51 @@ TEST(CommonProfile, ErrorAvailabilityBitIsNotAnError) {
     data[4] = 0x80;
     EXPECT_EQ(CommonProtocol::decode_error(data), "No Error");
     data[4] = 0x92; data[5] = 0xAB;
-    EXPECT_EQ(CommonProtocol::decode_error(data), "Error 0x12 sub 0xAB");
+    EXPECT_EQ(CommonProtocol::decode_error(data), "12AB");
     data[4] = 0x80; data[5] = 1;
-    EXPECT_EQ(CommonProtocol::decode_error(data), "Error 0x00 sub 0x01");
+    EXPECT_EQ(CommonProtocol::decode_error(data), "0001");
+}
+
+TEST(CommonProfile, ErrorIsTheFourDigitCheckCode) {
+    using esphome::cn105::CommonProtocol;
+    struct Case {
+        uint8_t code, sub;
+        const char* expected;
+    };
+    const Case cases[] = {
+        {0x25, 0x02, "2502"},  // a drain fault
+        {0x41, 0x14, "4114"},  // reported continuously by a head with a bad fan (#768)
+        {0xC1, 0x16, "4116"},  // bit 7 set, as on a Lossnay
+        {0x15, 0x00, "1500"},
+        {0x01, 0x00, "0100"},  // leading zero kept
+        {0x51, 0x02, "5102"},
+        {0x50, 0x10, "5010"},
+        {0x50, 0x11, "5011"},
+        {0x11, 0x02, "1102"},
+        {0x4A, 0x00, "4A00"},  // a hex digit is shown as it is
+        {0x00, 0x01, "0001"},
+    };
+    for (const auto& c : cases) {
+        uint8_t data[16]{0x04};
+        data[4] = c.code;
+        data[5] = c.sub;
+        EXPECT_EQ(CommonProtocol::decode_error(data), c.expected) << c.expected;
+    }
+}
+
+TEST(CommonProfile, TwoCharacterCheckCode) {
+    using esphome::cn105::CommonProtocol;
+    char text[3];
+    EXPECT_FALSE(CommonProtocol::decode_two_char_code(0x00, text));  // A0: no code
+    ASSERT_TRUE(CommonProtocol::decode_two_char_code(0xC5, text));
+    EXPECT_STREQ(text, "P5");
+    ASSERT_TRUE(CommonProtocol::decode_two_char_code(0x46, text));
+    EXPECT_STREQ(text, "E6");
+    ASSERT_TRUE(CommonProtocol::decode_two_char_code(0x61, text));
+    EXPECT_STREQ(text, "F1");
+    ASSERT_TRUE(CommonProtocol::decode_two_char_code(0xF5, text));  // last index of each alphabet
+    EXPECT_STREQ(text, "UU");
+    EXPECT_FALSE(CommonProtocol::decode_two_char_code(0x16, text));  // lower index 22 is past "…PU"
 }
 
 namespace {

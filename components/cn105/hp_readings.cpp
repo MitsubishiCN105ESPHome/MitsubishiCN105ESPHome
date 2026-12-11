@@ -121,6 +121,13 @@ void CN105Climate::getErrorInfoFromResponsePacket() {
     }
     std::string error = this->profile_->decode_error(this->data);
     if (!this->error_code_sensor_->has_state() || this->error_code_sensor_->state != error) {
+        // Byte 6 may hold a two-character check code; logged until its encoding is confirmed.
+        const uint8_t two_char = this->data[6];
+        if (two_char != 0) {
+            char text[3];
+            ESP_LOGD("Decoder", "[0x04] byte 6 = 0x%02X, two-character code %s (unvalidated)", two_char,
+                     cn105::CommonProtocol::decode_two_char_code(two_char, text) ? text : "not decodable");
+        }
         this->error_code_sensor_->publish_state(error);
     }
 }

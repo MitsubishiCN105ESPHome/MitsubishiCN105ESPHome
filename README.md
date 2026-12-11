@@ -359,6 +359,46 @@ climate:
       horizontal_vane_mode: ["←←", "←", "|", "→", "→→", SWING]
 ```
 
+#### Error code sensor
+
+`error_code_sensor` is a text sensor that shows `No Error`, or the unit's 4-digit check code while it reports a fault, such as `2502`. These are the codes in Mitsubishi's service manuals. The unit is polled for errors (request `0x04`) only when this sensor is configured.
+
+```yaml
+climate:
+  - platform: cn105
+    # ...
+    error_code_sensor:
+      name: Error Code
+      entity_category: diagnostic
+```
+
+The component shows the code only. To add your own text, use ESPHome's [text sensor filters](https://esphome.io/components/text_sensor/#text-sensor-filters). A `map` filter replaces the codes you list and passes every other value through unchanged:
+
+```yaml
+    error_code_sensor:
+      name: Error Code
+      filters:
+        - map:
+            - "2502 -> 2502 - Drain"
+            - "4114 -> 4114 - Indoor fan"
+```
+
+A `lambda` filter can also match a group of codes, such as every code that starts with `51`:
+
+```yaml
+    error_code_sensor:
+      name: Error Code
+      filters:
+        - lambda: |-
+            if (x.size() == 4 && x.compare(0, 2, "51") == 0) return x + " - Temperature sensor";
+            return x;
+```
+
+> [!NOTE]
+> **Behaviour change.** Earlier versions showed a fault as `Error 0x25 sub 0x02`. The same fault now shows as `2502`. `No Error` is unchanged.
+
+The `0x04` reply may also hold a two-character check code (such as `P5` or `E6`) in byte 6. Its encoding has not been confirmed on a unit with a fault, so the component only logs it, at DEBUG level under the `Decoder` tag, when the error code changes. If you see that line, please open an issue with the log line and the code shown on your remote or the unit.
+
 #### Lossnay example
 
 Lossnay ventilation units can use the same component with the explicit `lossnay: true` option. Heat Recovery is exposed as `heat`, Bypass as `fan_only`, and Automatic as `auto`. Lossnay does not have a target temperature, swing, vane, compressor, or auxiliary-control packet. ESPHome climate entities always expose a target temperature; their traits cannot disable it. Any target-temperature control shown in Home Assistant has no effect on Lossnay and its commands are ignored.

@@ -5,7 +5,18 @@
 /// restore_state_after_functions is on; otherwise there is no save and no restore):
 ///
 ///   READ (in the poll cycle):  0x02 -> 0x20 -> 0x22 -> [power restore] -> 0x03 -> ...
-///   WRITE (own sequence):      0x02 -> part 1 -> part 2 -> [power restore]
+///   WRITE (own sequence):      0x02 -> 0x20 -> 0x22 -> 0x1F -> 0x21 -> 0x20 -> 0x22 -> [power restore]
+///
+/// The WRITE sequence, step by step:
+///   1. Snapshot the power from a 0x02 reply.                       Fails: abort (nothing was sent to the unit).
+///   2. Refresh the in-memory table from the unit (0x20 -> 0x22).   Fails: abort.
+///   3. Apply ONLY the codes the user changed, write it (0x1F -> 0x21).  Fails: go on to step 4.
+///   4. Read the table back (0x20 -> 0x22).                         Fails: abort.
+///   5. Restore the power (plain power-on write, not verified).     Fails: nothing, never retried.
+/// A failure in steps 1 to 4 counts as one failed attempt: the whole sequence is tried again after the next
+/// poll cycle, FUNCTIONS_MAX_ATTEMPTS times in total. Once a functions packet has been sent, every path out
+/// of the sequence (steps 2, 3, 4 failed or not) still goes through step 5, because the access may have
+/// switched the unit off and the retry's step 1 would otherwise save that OFF as the state to restore.
 ///
 /// The power is saved from the settings read (0x02) right before the access. The power restore is a plain
 /// power-on settings write sent right after the last functions packet actually sent is answered,
@@ -15,12 +26,13 @@
 /// A failed read is retried on the next cycle, a failed write (or save) after the next poll cycle, each
 /// FUNCTIONS_MAX_ATTEMPTS times in total (FunctionsReadSupport, FunctionsWriteRetry), then given up.
 /// A read or write that was given up is not started again by itself, only by a new user request. A write
-/// attempt is always both parts, never one alone: a failure of either part restores the power and counts as
-/// one failed attempt.
+/// attempt always runs steps 2 to 4 in full, never half: a failure of either part of step 3 still reads the
+/// table back, restores the power and counts as one failed attempt.
 ///
 /// Every step follows the bus discipline of bus_gate.h: send packet -> wait for its reply or timeout ->
 /// send the next packet, each step claiming the bus in the call that handled the previous reply or timeout.
-/// So the restore always finds the bus free: there is no queue and no retry for it.
+/// Nothing else can write between two steps of a write, and the restore always finds the bus free: there
+/// is no queue and no retry for it.
 ///
 /// Nothing here depends on ESPHome: it is the same code the firmware runs, so the unit tests
 /// exercise it directly.
@@ -44,7 +56,7 @@ namespace esphome::cn105 {
 static_assert(FUNCTIONS_HOLD_TIMEOUT_MS > BusGate::kReplyTimeoutMs,
               "the cycle hold must outlast the bus reply timeout (see bus_gate.h)");
 
-/// canSend guard of the FIRST packet of an access: 0x20 (read) and 0x1F (write).
+/// canSend guard of the FIRST packet of an access: 0x20 (read, or step 2 of a write).
 /// With the restore option on, an access starts only while the power is saved from the immediately
 /// previous settings read (0x02), so that the power restored is the real one. That save is made stale by
 /// another 0x02, an out-of-cycle settings write, a user change of power, or a link reset.
@@ -268,6 +280,13 @@ inline BusClaim part1() {
 }
 inline BusClaim part2() {
     return {BusRequestKind::SET_FUNCTIONS_PART2, BusExpectedResponse::ACK, BusGate::kAnyCode};
+}
+/// 0x20 / 0x22 inside a write (steps 2 and 4): the reply is DATA for that code.
+inline BusClaim read_part1() {
+    return {BusRequestKind::FUNCTIONS_READ_PART1, BusExpectedResponse::DATA, FUNCTIONS_GET_PART1};
+}
+inline BusClaim read_part2() {
+    return {BusRequestKind::FUNCTIONS_READ_PART2, BusExpectedResponse::DATA, FUNCTIONS_GET_PART2};
 }
 /// The power-on settings write at the end (of a read or a write): answered by an ACK.
 inline BusClaim restore_power() {

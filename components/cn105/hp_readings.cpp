@@ -153,6 +153,13 @@ void CN105Climate::getDataFromResponsePacket() {
         this->onFunctionsSavePowerReply();
         return;
     }
+    // Likewise the table reads (0x20, 0x22) of steps 2 and 4 of a functions write: they are not poll requests,
+    // so the scheduler must not see them. The claim they complete tells which step this is.
+    if (*completed_kind == cn105::BusRequestKind::FUNCTIONS_READ_PART1 ||
+        *completed_kind == cn105::BusRequestKind::FUNCTIONS_READ_PART2) {
+        this->onFunctionsReadReply(code);
+        return;
+    }
     if (this->scheduler_.process_response(code)) {
         return;
     }

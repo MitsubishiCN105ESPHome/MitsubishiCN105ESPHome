@@ -94,7 +94,7 @@ void CN105Climate::loop() {
                 if (!this->profile_->allow_operation(cn105::ProfileFeature::AUXILIARY_CONTROLS)) {
                     this->isGetFunctions_ = false;
                 } else {
-                    this->setFunctions(this->functions);
+                    this->setFunctions();
                 }
             } else {
                 if (this->loopCycle.isCycleRunning()) {                         // if we are  running an update cycle
@@ -222,8 +222,16 @@ void CN105Climate::checkBusTimeout() {
         break;
     case cn105::BusRequestKind::SET_FUNCTIONS_PART1:
     case cn105::BusRequestKind::SET_FUNCTIONS_PART2:
-        // the unit may have acted on a packet whose ack was lost: the power goes back on all the same
-        ESP_LOGW(TAG, "No ack for setFunctions: restoring the power");
+        // step 3 got no ack: the unit may have acted on the packet. Go on to step 4 (read the table back);
+        // it claims the bus in this same call, then the power is restored and the attempt counted as failed.
+        ESP_LOGW(TAG, "No ack for setFunctions part (kind %u)", static_cast<unsigned>(*expired_kind));
+        this->onFunctionsWriteNotAcked();
+        break;
+    case cn105::BusRequestKind::FUNCTIONS_READ_PART1:
+    case cn105::BusRequestKind::FUNCTIONS_READ_PART2:
+        // step 2 or 4 got no reply: abort the sequence. The power still goes back (the access may have
+        // switched the unit off) and the attempt counts as failed.
+        ESP_LOGW(TAG, "No reply to the functions table read of setFunctions: aborted, restoring the power");
         this->abortFunctionsWrite();
         break;
     case cn105::BusRequestKind::FUNCTIONS_RESTORE_POWER:

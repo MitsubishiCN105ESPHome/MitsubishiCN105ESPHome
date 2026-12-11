@@ -467,8 +467,9 @@ void CN105Climate::handleHeatpumpAck() {
         this->sendSecondFunctionsPacket();
         break;
     case cn105::BusRequestKind::SET_FUNCTIONS_PART2:
-        // last packet answered: put the power back right away
-        this->completeFunctionsWrite();
+        // step 3 done: step 4 reads the table back. It claims the bus in this same call.
+        this->functions_write_stage_ = FunctionsWriteStage::READ_AFTER;
+        this->sendFunctionsReadPart1();
         break;
     case cn105::BusRequestKind::FUNCTIONS_RESTORE_POWER:
         ESP_LOGD(TAG, "functions power restored");
@@ -509,12 +510,8 @@ void CN105Climate::sendFunctionsSettingsSavePower() {
 }
 
 void CN105Climate::sendFirstFunctionsPacket() {
-    // canSend guard (0x1F): the immediately previous settings read must have succeeded
-    if (!cn105::can_send_functions_packet(this->functions_snapshot_)) {
-        ESP_LOGW(TAG, "setFunctions part 1 not sent: failed to save power state");
-        this->abortFunctionsWrite();
-        return;
-    }
+    // No power guard here: it was made before step 2 (the first packet of the access), and the save stays
+    // valid until the sequence ends because nothing else can write in between.
     // Claim the bus now and hold it through the gap, so no poll or settings write can start in it.
     if (!this->bus_gate_.begin(cn105::BusRequestKind::SET_FUNCTIONS_PART1, cn105::BusExpectedResponse::ACK, CUSTOM_MILLIS)) {
         ESP_LOGE(TAG, "BUG: setFunctions part 1 not sent, the bus is claimed by another request (see bus_gate.h)");
@@ -564,18 +561,139 @@ void CN105Climate::sendSecondFunctionsPacket() {
     });
 }
 
-// End of a write sequence: put the power back right away, then read the functions back.
-void CN105Climate::completeFunctionsWrite() {
-    ESP_LOGD(TAG, "setFunctions complete");
-    this->functions_write_in_flight_ = false;
-    this->functions_write_retry_.succeeded();
-    this->functions_edits_.write_done();
-    this->isGetFunctions_ = true;   // read by the next cycle, once the restore below is answered
+// Steps 2 and 4 of a write: read the unit's functions table (0x20 -> 0x22) into the in-memory copy.
+// Like every step, each packet claims the bus in the call that handled the previous reply or timeout,
+// and holds it through the idle gap, so nothing else can write in the sequence.
+void CN105Climate::sendFunctionsReadPart1() {
+    // canSend guard: 0x20 of step 2 is the first packet of the access, so the immediately previous
+    // settings read must have succeeded. Step 4 is inside the access and is not checked again.
+    if (this->functions_write_stage_ == FunctionsWriteStage::READ_BEFORE &&
+        !cn105::can_send_functions_packet(this->functions_snapshot_)) {
+        ESP_LOGW(TAG, "setFunctions aborted: failed to save power state");
+        this->abortFunctionsWrite();
+        return;
+    }
+    if (!cn105::begin_claim(this->bus_gate_, cn105::functions_claim::read_part1(), CUSTOM_MILLIS)) {
+        ESP_LOGE(TAG, "BUG: setFunctions table read (0x20) not sent, the bus is claimed by another request (see bus_gate.h)");
+        this->abortFunctionsWrite();
+        return;
+    }
+    static const char* const kFunctionsReadPart1Timer = "functions_read1";
+    this->set_timeout(kFunctionsReadPart1Timer, RequestScheduler::RESPONSE_GAP_MS, [this]() {
+        // A reconnect during the gap released the claim (disconnectUART): the session is gone.
+        if (!this->isHeatpumpConnected() ||
+            this->bus_gate_.outstanding_kind() != cn105::BusRequestKind::FUNCTIONS_READ_PART1) {
+            ESP_LOGW(TAG, "setFunctions table read (0x20) dropped: link was reset");
+            this->abortFunctionsWrite();
+            return;
+        }
+        ESP_LOGD(TAG, "sending a setFunctions table read (0x20)");
+        uint8_t packet[PACKET_LEN] = {};
+        this->createInfoPacket(packet, FUNCTIONS_GET_PART1);
+        if (!this->writePacket(packet, PACKET_LEN)) {
+            this->abortFunctionsWrite();
+        }
+    });
+}
+
+void CN105Climate::sendFunctionsReadPart2() {
+    if (!cn105::begin_claim(this->bus_gate_, cn105::functions_claim::read_part2(), CUSTOM_MILLIS)) {
+        ESP_LOGE(TAG, "BUG: setFunctions table read (0x22) not sent, the bus is claimed by another request (see bus_gate.h)");
+        this->abortFunctionsWrite();
+        return;
+    }
+    static const char* const kFunctionsReadPart2Timer = "functions_read2";
+    this->set_timeout(kFunctionsReadPart2Timer, RequestScheduler::RESPONSE_GAP_MS, [this]() {
+        if (!this->isHeatpumpConnected() ||
+            this->bus_gate_.outstanding_kind() != cn105::BusRequestKind::FUNCTIONS_READ_PART2) {
+            ESP_LOGW(TAG, "setFunctions table read (0x22) dropped: link was reset");
+            this->abortFunctionsWrite();
+            return;
+        }
+        ESP_LOGD(TAG, "sending a setFunctions table read (0x22)");
+        uint8_t packet[PACKET_LEN] = {};
+        this->createInfoPacket(packet, FUNCTIONS_GET_PART2);
+        if (!this->writePacket(packet, PACKET_LEN)) {
+            this->abortFunctionsWrite();
+        }
+    });
+}
+
+// A table read inside a write was answered (the bus claim for it is already completed).
+void CN105Climate::onFunctionsReadReply(uint8_t code) {
+    this->hpPacketDebug(this->parser_.raw(), this->parser_.frame_size(),
+                        code == FUNCTIONS_GET_PART1 ? "RX 0x20" : "RX 0x22");
+    // Refreshes the in-memory table (this->functions) with what the unit holds. A payload the profile
+    // declines (all zeros, too short) is a failed step: there is no table to write on top of.
+    if (!this->profile_->decode_functions(code, this->data, this->parser_.data_length())) {
+        ESP_LOGW(LOG_FUNCTIONS_TAG, "setFunctions aborted: the unit's functions table (0x%02X) was declined", code);
+        this->abortFunctionsWrite();
+        return;
+    }
+    if (code == FUNCTIONS_GET_PART1) {
+        this->sendFunctionsReadPart2();
+    } else if (this->functions_write_stage_ == FunctionsWriteStage::READ_BEFORE) {
+        this->writeFunctionsTable();               // step 2 done -> step 3
+    } else if (this->functions_write_stage_ == FunctionsWriteStage::READ_AFTER) {
+        this->completeFunctionsReadBack();         // step 4 done -> step 5
+    }
+}
+
+// Step 3: the table was just refreshed from the unit. Put ONLY the codes the user changed on top of it
+// and write it back (0x1F -> 0x21).
+void CN105Climate::writeFunctionsTable() {
+    this->functions_write_stage_ = FunctionsWriteStage::WRITE;
+    this->functions_edits_.apply(this->functions);
+    prepareSetPacket(this->functions_first_packet_, PACKET_LEN);
+    prepareSetPacket(this->functions_second_packet_, PACKET_LEN);
+    if (!this->profile_->encode_functions(this->functions_first_packet_, this->functions_second_packet_, this->functions)) {
+        ESP_LOGW(LOG_FUNCTIONS_TAG, "setFunctions aborted: the functions table could not be encoded");
+        this->abortFunctionsWrite();
+        return;
+    }
+    this->functions_first_packet_[21] = checkSum(this->functions_first_packet_, 21);
+    this->functions_second_packet_[21] = checkSum(this->functions_second_packet_, 21);
+    this->sendFirstFunctionsPacket();
+}
+
+// Step 3 got no ack (part 1 or part 2): the unit may hold half of the write. Go on to step 4 so the
+// in-memory copy shows what it really holds. The attempt is counted as failed once step 4 is over.
+// Called from checkBusTimeout, which already freed the bus: step 4 claims it in this same call.
+void CN105Climate::onFunctionsWriteNotAcked() {
+    ESP_LOGW(TAG, "No ack for setFunctions: reading the table back");
+    this->functions_write_part_failed_ = true;
+    this->functions_write_stage_ = FunctionsWriteStage::READ_AFTER;
+    this->sendFunctionsReadPart1();
+}
+
+// Step 4 done: the in-memory copy holds what the unit holds. Then step 5, the power restore.
+// The entities and the functions text sensor are updated only when the write succeeded: a failed attempt
+// keeps "Operation pending, please wait." while it is retried, and "Operation failed." once given up.
+void CN105Climate::completeFunctionsReadBack() {
+    if (this->functions_write_part_failed_) {
+        // Step 3 got no ack: counted only now, after the read back
+        ESP_LOGW(TAG, "setFunctions: step 3 got no ack, table read back");
+        this->failFunctionsWrite();
+    } else {
+        ESP_LOGD(TAG, "setFunctions complete");
+        this->functions_write_retry_.succeeded();
+        this->functions_edits_.write_done();
+        this->endFunctionsWriteAttempt();
+        // the read back replaces "Operation pending, please wait." and shows what the unit holds
+        this->functionsArrived();
+    }
+    // Step 5: no check afterwards, and nothing is retried. Claims the bus in this same call.
     this->beginFunctionsRestore(0);
 }
 
-// A failure in a write sequence (lost ack, reset link, busy bus): the unit may have been switched off
-// by the part that did get through, so the power goes back on.
+void CN105Climate::endFunctionsWriteAttempt() {
+    this->functions_write_in_flight_ = false;
+    this->functions_write_stage_ = FunctionsWriteStage::NONE;
+    this->functions_write_part_failed_ = false;
+}
+
+// A failure in a write sequence (lost reply or ack, reset link, busy bus, table declined): the unit may
+// have been switched off by the access, so the power goes back on.
 void CN105Climate::abortFunctionsWrite() {
     this->failFunctionsWrite();
     this->beginFunctionsRestore(0);
@@ -590,7 +708,7 @@ void CN105Climate::failFunctionsWrite() {
     if (!this->functions_write_in_flight_) {
         return;  // this attempt was already counted
     }
-    this->functions_write_in_flight_ = false;
+    this->endFunctionsWriteAttempt();
     if (this->functions_write_retry_.failed()) {
         ESP_LOGW(TAG, "setFunctions failed, trying again after the next cycle");
         this->isSetFunctions_ = true;   // retried from loop()
@@ -598,14 +716,13 @@ void CN105Climate::failFunctionsWrite() {
     }
     ESP_LOGE(TAG, "setFunctions failed %u times, giving up", FUNCTIONS_MAX_ATTEMPTS);
     this->isSetFunctions_ = false;
-    this->functions_edits_.clear();     // the read-back shows what the unit really holds
-    // the read-back below shows what the unit holds in the entities, but leaves this text in place
-    this->publishFunctionsFailed(true);
-    this->isGetFunctions_ = true;
+    this->functions_edits_.clear();     // what the unit really holds is shown by the next publish of the table
+    // Shows "Operation failed." until the table is published again: by the next successful write
+    // (its step 4) or the next read. Nothing schedules a read for it.
+    this->publishFunctionsFailed();
 }
 
-void CN105Climate::publishFunctionsFailed(bool keep) {
-    this->functions_failed_text_kept_ = keep;
+void CN105Climate::publishFunctionsFailed() {
     if (this->Functions_sensor_ != nullptr) {
         this->Functions_sensor_->publish_state("Operation failed.");
     }
@@ -708,5 +825,5 @@ void CN105Climate::onFunctionsSavePowerReply() {
         this->failFunctionsWrite();
         return;
     }
-    this->sendFirstFunctionsPacket();
+    this->sendFunctionsReadPart1();   // step 2, guarded by the save just made
 }

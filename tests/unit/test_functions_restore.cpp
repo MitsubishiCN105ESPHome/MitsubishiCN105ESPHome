@@ -343,7 +343,8 @@ TEST(FunctionsSaveGuard, OptionOffAlwaysAllows) {
 // ----------------------------------------------------------------------------
 //
 // Each step claims the bus with the claim production uses (functions_sequence.h). The settings
-// read that starts the write is a DATA reply for code 0x02; the two parts and the final
+// read that starts the write is a DATA reply for code 0x02; the table reads of steps 2 and 4 are DATA replies
+// for 0x20 and 0x22; the two write parts and the final
 // power-on write are answered by an ACK. There is no 0x02 read at the end.
 
 namespace {
@@ -391,28 +392,68 @@ TEST(FunctionsSetSequence, EndsWithAPowerOnWriteAckedNotAnotherSettingsRead) {
     EXPECT_EQ(*completed, BusRequestKind::FUNCTIONS_RESTORE_POWER);
 }
 
-TEST(FunctionsSetSequence, FullSequenceSavesThenRestoresRightAfterPartTwo) {
+TEST(FunctionsSetSequence, FullSequenceSavesRefreshesWritesReadsBackThenRestores) {
     BusGate gate;
     FunctionsSnapshot snap = enabledSnapshot();
     uint32_t now = kStartMs;
+    const uint16_t any = BusGate::kAnyCode;
 
     // 1. settings read: the power is saved from its reply
     expectStepCompletes(gate, claim::save_power(), BusResponse::DATA, 0x02, now, BusRequestKind::FUNCTIONS_SAVE_POWER);
     ASSERT_TRUE(snap.capture(unitOn(), now));
 
-    // 2. part 1, 3. part 2: each one is guarded by the same save
+    // 2. refresh the table from the unit (0x20 -> 0x22). 0x20 is the first packet of the access: guarded by the save
     ASSERT_TRUE(esphome::cn105::can_send_functions_packet(snap));
-    expectStepCompletes(gate, claim::part1(), BusResponse::ACK, BusGate::kAnyCode, now, BusRequestKind::SET_FUNCTIONS_PART1);
-    ASSERT_TRUE(esphome::cn105::can_send_functions_packet(snap));
-    expectStepCompletes(gate, claim::part2(), BusResponse::ACK, BusGate::kAnyCode, now, BusRequestKind::SET_FUNCTIONS_PART2);
+    expectStepCompletes(gate, claim::read_part1(), BusResponse::DATA, FUNCTIONS_GET_PART1, now, BusRequestKind::FUNCTIONS_READ_PART1);
+    expectStepCompletes(gate, claim::read_part2(), BusResponse::DATA, FUNCTIONS_GET_PART2, now, BusRequestKind::FUNCTIONS_READ_PART2);
 
-    // 4. right after part 2 is acked: the power goes back, nothing is read first
+    // 3. write the table (0x1F -> 0x21). The save stays valid all the way: nothing else wrote in between
+    ASSERT_TRUE(snap.valid());
+    expectStepCompletes(gate, claim::part1(), BusResponse::ACK, any, now, BusRequestKind::SET_FUNCTIONS_PART1);
+    expectStepCompletes(gate, claim::part2(), BusResponse::ACK, any, now, BusRequestKind::SET_FUNCTIONS_PART2);
+
+    // 4. read it back (0x20 -> 0x22)
+    ASSERT_TRUE(snap.valid());
+    expectStepCompletes(gate, claim::read_part1(), BusResponse::DATA, FUNCTIONS_GET_PART1, now, BusRequestKind::FUNCTIONS_READ_PART1);
+    expectStepCompletes(gate, claim::read_part2(), BusResponse::DATA, FUNCTIONS_GET_PART2, now, BusRequestKind::FUNCTIONS_READ_PART2);
+
+    // 5. the power goes back, nothing is read first or afterwards
     const auto r = snap.take_restore(false, now);
     ASSERT_TRUE(r.restore);
     EXPECT_STREQ(r.power, "ON");
-    expectStepCompletes(gate, claim::restore_power(), BusResponse::ACK, BusGate::kAnyCode, now,
+    expectStepCompletes(gate, claim::restore_power(), BusResponse::ACK, any, now,
                         BusRequestKind::FUNCTIONS_RESTORE_POWER);
     EXPECT_TRUE(gate.is_idle(now));
+}
+
+TEST(FunctionsSetSequence, TableReadsAreAnsweredByDataForTheirOwnCode) {
+    BusGate gate;
+    ASSERT_TRUE(esphome::cn105::begin_claim(gate, claim::read_part1(), kStartMs));
+    EXPECT_FALSE(gate.complete(BusResponse::ACK, kStartMs + 100).has_value());
+    EXPECT_FALSE(gate.complete(BusResponse::DATA, kStartMs + 100, FUNCTIONS_GET_PART2).has_value());   // 0x22 is not 0x20's reply
+    EXPECT_FALSE(gate.complete(BusResponse::DATA, kStartMs + 100, 0x02).has_value());
+    const auto first = gate.complete(BusResponse::DATA, kStartMs + 200, FUNCTIONS_GET_PART1);
+    ASSERT_TRUE(first.has_value());
+    EXPECT_EQ(*first, BusRequestKind::FUNCTIONS_READ_PART1);
+
+    ASSERT_TRUE(esphome::cn105::begin_claim(gate, claim::read_part2(), kStartMs + 210));
+    EXPECT_FALSE(gate.complete(BusResponse::DATA, kStartMs + 300, FUNCTIONS_GET_PART1).has_value());
+    const auto second = gate.complete(BusResponse::DATA, kStartMs + 400, FUNCTIONS_GET_PART2);
+    ASSERT_TRUE(second.has_value());
+    EXPECT_EQ(*second, BusRequestKind::FUNCTIONS_READ_PART2);
+}
+
+TEST(FunctionsSetSequence, NothingElseUsesTheBusBetweenTheStepsOfTheSequence) {
+    // every step holds the bus from the call that handled the previous reply: a poll request, a settings
+    // write or a remote temperature cannot take it in the gap before the packet is written
+    for (const auto& step : {claim::save_power(), claim::read_part1(), claim::read_part2(), claim::part1(),
+                             claim::part2(), claim::restore_power()}) {
+        BusGate gate;
+        ASSERT_TRUE(esphome::cn105::begin_claim(gate, step, kStartMs));
+        EXPECT_FALSE(gate.begin(BusRequestKind::INFO_REQUEST, esphome::cn105::BusExpectedResponse::DATA, kStartMs + 5));
+        EXPECT_FALSE(gate.begin(BusRequestKind::SET_SETTINGS, esphome::cn105::BusExpectedResponse::ACK, kStartMs + 5));
+        EXPECT_FALSE(gate.begin(BusRequestKind::SET_REMOTE_TEMPERATURE, esphome::cn105::BusExpectedResponse::ACK, kStartMs + 5));
+    }
 }
 
 TEST(FunctionsSetSequence, NoReplyToTheSaveAbortsBeforeAnythingIsWritten) {
@@ -464,6 +505,92 @@ TEST(FunctionsSetSequence, LostAckOfPartTwoStillRestoresThePower) {
     ASSERT_TRUE(expired.has_value());
     EXPECT_EQ(*expired, BusRequestKind::SET_FUNCTIONS_PART2);
     EXPECT_TRUE(snap.take_restore(false, now + BusGate::kReplyTimeoutMs).restore);
+}
+
+TEST(FunctionsSetSequence, NoReplyToTheFirstTableReadAbortsAndStillRestoresThePower) {
+    // step 2 failed: 0x20 may already have switched the unit off
+    BusGate gate;
+    FunctionsSnapshot snap = enabledSnapshot();
+    uint32_t now = kStartMs;
+    expectStepCompletes(gate, claim::save_power(), BusResponse::DATA, 0x02, now, BusRequestKind::FUNCTIONS_SAVE_POWER);
+    ASSERT_TRUE(snap.capture(unitOn(), now));
+    ASSERT_TRUE(esphome::cn105::begin_claim(gate, claim::read_part1(), now));
+
+    const auto expired = gate.expire(now + BusGate::kReplyTimeoutMs);
+    ASSERT_TRUE(expired.has_value());
+    EXPECT_EQ(*expired, BusRequestKind::FUNCTIONS_READ_PART1);
+    EXPECT_TRUE(snap.take_restore(false, now + BusGate::kReplyTimeoutMs).restore);
+}
+
+TEST(FunctionsSetSequence, NoReplyToTheSecondTableReadAbortsAndStillRestoresThePower) {
+    BusGate gate;
+    FunctionsSnapshot snap = enabledSnapshot();
+    uint32_t now = kStartMs;
+    expectStepCompletes(gate, claim::save_power(), BusResponse::DATA, 0x02, now, BusRequestKind::FUNCTIONS_SAVE_POWER);
+    ASSERT_TRUE(snap.capture(unitOn(), now));
+    expectStepCompletes(gate, claim::read_part1(), BusResponse::DATA, FUNCTIONS_GET_PART1, now, BusRequestKind::FUNCTIONS_READ_PART1);
+    ASSERT_TRUE(esphome::cn105::begin_claim(gate, claim::read_part2(), now));
+
+    const auto expired = gate.expire(now + BusGate::kReplyTimeoutMs);
+    ASSERT_TRUE(expired.has_value());
+    EXPECT_EQ(*expired, BusRequestKind::FUNCTIONS_READ_PART2);
+    EXPECT_TRUE(snap.take_restore(false, now + BusGate::kReplyTimeoutMs).restore);
+}
+
+TEST(FunctionsSetSequence, LostAckOfAWritePartGoesOnToTheReadBackThenRestores) {
+    // step 3 failed: skip to step 4. The read back claims the bus in the call that handled the timeout.
+    for (const auto& writePart : {claim::part1(), claim::part2()}) {
+        BusGate gate;
+        FunctionsSnapshot snap = enabledSnapshot();
+        uint32_t now = kStartMs;
+        expectStepCompletes(gate, claim::save_power(), BusResponse::DATA, 0x02, now, BusRequestKind::FUNCTIONS_SAVE_POWER);
+        ASSERT_TRUE(snap.capture(unitOn(), now));
+        expectStepCompletes(gate, claim::read_part1(), BusResponse::DATA, FUNCTIONS_GET_PART1, now, BusRequestKind::FUNCTIONS_READ_PART1);
+        expectStepCompletes(gate, claim::read_part2(), BusResponse::DATA, FUNCTIONS_GET_PART2, now, BusRequestKind::FUNCTIONS_READ_PART2);
+        if (writePart.kind == BusRequestKind::SET_FUNCTIONS_PART2) {
+            expectStepCompletes(gate, claim::part1(), BusResponse::ACK, BusGate::kAnyCode, now, BusRequestKind::SET_FUNCTIONS_PART1);
+        }
+        ASSERT_TRUE(esphome::cn105::begin_claim(gate, writePart, now));
+
+        now += BusGate::kReplyTimeoutMs;
+        const auto expired = gate.expire(now);
+        ASSERT_TRUE(expired.has_value());
+        EXPECT_EQ(*expired, writePart.kind);
+        // step 4
+        expectStepCompletes(gate, claim::read_part1(), BusResponse::DATA, FUNCTIONS_GET_PART1, now, BusRequestKind::FUNCTIONS_READ_PART1);
+        expectStepCompletes(gate, claim::read_part2(), BusResponse::DATA, FUNCTIONS_GET_PART2, now, BusRequestKind::FUNCTIONS_READ_PART2);
+        // step 5
+        EXPECT_TRUE(snap.take_restore(false, now).restore);
+        expectStepCompletes(gate, claim::restore_power(), BusResponse::ACK, BusGate::kAnyCode, now,
+                            BusRequestKind::FUNCTIONS_RESTORE_POWER);
+    }
+}
+
+TEST(FunctionsSetSequence, NoReplyToTheReadBackAbortsAndStillRestoresThePower) {
+    // step 4 failed
+    BusGate gate;
+    FunctionsSnapshot snap = enabledSnapshot();
+    uint32_t now = kStartMs;
+    expectStepCompletes(gate, claim::save_power(), BusResponse::DATA, 0x02, now, BusRequestKind::FUNCTIONS_SAVE_POWER);
+    ASSERT_TRUE(snap.capture(unitOn(), now));
+    expectStepCompletes(gate, claim::read_part1(), BusResponse::DATA, FUNCTIONS_GET_PART1, now, BusRequestKind::FUNCTIONS_READ_PART1);
+    expectStepCompletes(gate, claim::read_part2(), BusResponse::DATA, FUNCTIONS_GET_PART2, now, BusRequestKind::FUNCTIONS_READ_PART2);
+    expectStepCompletes(gate, claim::part1(), BusResponse::ACK, BusGate::kAnyCode, now, BusRequestKind::SET_FUNCTIONS_PART1);
+    expectStepCompletes(gate, claim::part2(), BusResponse::ACK, BusGate::kAnyCode, now, BusRequestKind::SET_FUNCTIONS_PART2);
+    ASSERT_TRUE(esphome::cn105::begin_claim(gate, claim::read_part1(), now));
+
+    const auto expired = gate.expire(now + BusGate::kReplyTimeoutMs);
+    ASSERT_TRUE(expired.has_value());
+    EXPECT_EQ(*expired, BusRequestKind::FUNCTIONS_READ_PART1);
+    EXPECT_TRUE(snap.take_restore(false, now + BusGate::kReplyTimeoutMs).restore);
+}
+
+TEST(FunctionsSetSequence, SaveStaysValidThroughTheWholeSequenceAndIsSpentByTheRestore) {
+    FunctionsSnapshot snap = enabledSnapshot();
+    ASSERT_TRUE(snap.capture(unitOn(), kStartMs));
+    EXPECT_TRUE(snap.valid());                                       // 0x20 .. 0x21 .. 0x22 never touch it
+    ASSERT_TRUE(snap.take_restore(false, kStartMs + 3000).restore);
+    EXPECT_FALSE(esphome::cn105::can_send_functions_packet(snap));   // a retry's step 1 must save again
 }
 
 TEST(FunctionsSetSequence, LostAckOfTheRestoreIsTheLastStep) {

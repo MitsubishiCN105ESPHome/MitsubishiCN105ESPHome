@@ -153,7 +153,6 @@ void CN105Climate::set_functions_get_button(FunctionsButton* Button) {
         ESP_LOGI(LOG_CYCLE_TAG, "Retrieving functions");
 
         if (this->Functions_sensor_ != nullptr) {
-            this->functions_failed_text_kept_ = false;
             this->Functions_sensor_->publish_state("Operation pending, please wait.");
         }
 
@@ -181,7 +180,6 @@ void CN105Climate::set_functions_set_button(FunctionsButton* Button) {
         this->functions_edits_.add(this->functions_code_, this->functions_value_);
 
         if (this->Functions_sensor_ != nullptr) {
-            this->functions_failed_text_kept_ = false;
             this->Functions_sensor_->publish_state("Operation pending, please wait.");
         }
 

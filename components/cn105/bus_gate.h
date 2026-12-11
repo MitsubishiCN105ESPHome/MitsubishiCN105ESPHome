@@ -53,6 +53,8 @@ enum class BusRequestKind : uint8_t {
     SET_FUNCTIONS_PART1,
     SET_FUNCTIONS_PART2,
     FUNCTIONS_SAVE_POWER,
+    FUNCTIONS_READ_PART1,   // 0x20 inside a functions write (not the poll cycle's read)
+    FUNCTIONS_READ_PART2,   // 0x22 inside a functions write
     FUNCTIONS_RESTORE_POWER,
 };
 

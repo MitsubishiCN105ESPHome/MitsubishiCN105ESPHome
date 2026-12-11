@@ -5,9 +5,10 @@
 /// The access is assumed to have switched the unit off:
 ///   1. capture():       every settings reply (0x02) saves the power it reported. The save is the
 ///                       one the access starts from: the 0x02 right before 0x20, or at the start of a write.
-///   2. can_access():    an access (0x20 read, 0x1F write) may START only while that save is valid.
+///   2. can_access():    an access (0x20: a read, or step 2 of a write) may START only while that save is valid.
 ///                       It is dropped by another 0x02, a settings write, a user change of power,
-///                       or a link reset. The second packet (0x22/0x21) does not check it again.
+///                       or a link reset. The later packets of the access (0x22, and for a write 0x1F, 0x21
+///                       and the read back) do not check it again.
 ///   3. take_restore():  right after the last functions packet actually sent (or after any failure in the
 ///                       sequence) says whether the saved power has to be sent back
 /// A user change of power cancels both the restore and the check (cancel_restore()). Other

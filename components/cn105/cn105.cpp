@@ -191,7 +191,7 @@ void CN105Climate::registerHardwareSettingsRequests() {
         if (!self.profile_->decode_functions(code, self.data, self.parser_.data_length())) {
             ESP_LOGW(LOG_FUNCTIONS_TAG, "Profile declined functions response 0x%02X. Disabling.", code);
             self.functions_reads_.give_up(self.scheduler_);
-            self.publishFunctionsFailed(false);
+            self.publishFunctionsFailed();
             for (auto* setting : self.hardware_settings_) setting->set_enabled(false);
             return false;
         }
@@ -235,7 +235,7 @@ void CN105Climate::registerHardwareSettingsRequests() {
     // A read got no reply: restore the power, and try the read again next cycle (unless it was given up for good).
     hooks.on_timeout = [](CN105Climate& self, bool disabled) {
         if (!disabled) self.isGetFunctions_ = true;
-        else self.publishFunctionsFailed(false);
+        else self.publishFunctionsFailed();
         return self.beginFunctionsRestore(FUNCTIONS_GET_PART2);
     };
 

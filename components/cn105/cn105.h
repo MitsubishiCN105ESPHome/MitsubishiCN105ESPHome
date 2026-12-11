@@ -321,7 +321,7 @@ namespace esphome {
 
 
         void functionsArrived();
-        bool setFunctions(heatpumpFunctions const& functions);
+        bool setFunctions();
         bool isGetFunctions_ = false;
         bool isSetFunctions_ = false;
 
@@ -548,7 +548,8 @@ namespace esphome {
         // Decisions live in cn105::FunctionsSnapshot (functions_restore.h); the bus layout of the
         // read and write sequences lives in functions_sequence.h.
         //   read:  0x02 (save) -> 0x20 -> 0x22 -> power-on write -> rest of the cycle
-        //   write: 0x02 (save) -> part 1 -> part 2 -> power-on write
+        //   write: 0x02 (save) -> 0x20 -> 0x22 (refresh) -> 0x1F -> 0x21 (changed codes only)
+        //          -> 0x20 -> 0x22 (read back) -> power-on write
         // Any failure in between restores the power too. Nothing is checked afterwards: the sequence is
         // kept tight so that a power change made meanwhile (IR remote) is never overridden.
         // A failed save aborts the sequence.
@@ -566,10 +567,9 @@ namespace esphome {
         bool beginFunctionsRestore(uint8_t resumeCode);
         bool startFunctionsPowerRestore(const char* power, uint8_t resumeCode);
         // The functions sensor said "Operation pending, please wait." and the operation was given up:
-        // show "Operation failed." instead. @param keep  keep it through the next read (the read-back
-        // of a failed write), which would otherwise replace it with the values read
-        void publishFunctionsFailed(bool keep);
-        bool functions_failed_text_kept_ = false;
+        // show "Operation failed." instead. It stays until the table is published again: by the next
+        // successful write (its step 4) or any later read.
+        void publishFunctionsFailed();
         // A new functions write from the user (set button, hardware setting)
         void requestFunctionsWrite();
         // An attempt at a write failed: ask for another one, or give the write up. Counts an attempt once,
@@ -577,9 +577,26 @@ namespace esphome {
         void failFunctionsWrite();
         // A write attempt has started and has not ended yet (completed or failed)
         bool functions_write_in_flight_ = false;
+        // Where the write sequence is. READ_BEFORE = step 2, WRITE = step 3, READ_AFTER = step 4.
+        enum class FunctionsWriteStage : uint8_t { NONE, READ_BEFORE, WRITE, READ_AFTER };
+        FunctionsWriteStage functions_write_stage_ = FunctionsWriteStage::NONE;
+        // Step 3 got no ack: step 4 still runs, then the attempt is counted as failed
+        bool functions_write_part_failed_ = false;
+        // Steps 2 and 4: read the unit's table (0x20 -> 0x22) into the in-memory copy.
+        // Each one claims the bus in the call that handled the previous reply or timeout.
+        void sendFunctionsReadPart1();
+        void sendFunctionsReadPart2();
+        void onFunctionsReadReply(uint8_t code);
+        // Step 3: put the user's edits on the refreshed table, encode it and send 0x1F
+        void writeFunctionsTable();
+        // Step 3 got no ack: go on to step 4
+        void onFunctionsWriteNotAcked();
+        // Step 4 done: publish the table if the write succeeded (it replaces "Operation pending"; a failed
+        // attempt leaves the text alone), end the attempt, then step 5
+        void completeFunctionsReadBack();
+        // The attempt is over (completed or counted as failed): forget where it was
+        void endFunctionsWriteAttempt();
         void finishFunctionsRestore();
-        // End of a write sequence: restore the power, then read the functions back
-        void completeFunctionsWrite();
         // A failure in a write sequence: restore the power, and count the failed attempt
         void abortFunctionsWrite();
         // Write a settings packet that sets the power and nothing else, right now (not queued)

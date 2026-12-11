@@ -11,30 +11,29 @@ void CN105Climate::functionsArrived() {
     }
 }
 
-bool CN105Climate::setFunctions(heatpumpFunctions const& functions) {
+bool CN105Climate::setFunctions() {
     if (!this->profile_->allow_operation(cn105::ProfileFeature::AUXILIARY_CONTROLS)) {
         return false;
     }
 
+    // Sequence, each step sent once the previous one is answered (and claiming the bus in that same call,
+    // so nothing else can write in between):
+    //   1. settings read (0x02): snapshot the power
+    //   2. read the unit's table (0x20 -> 0x22) into the in-memory copy
+    //   3. put ONLY the codes the user changed on top of it, write it (0x1F -> 0x21)
+    //   4. read the table back (0x20 -> 0x22)
+    //   5. power-on write (restores the power)
+    // The packets are encoded at step 3, from the table step 2 just refreshed.
+    // With restore_state_after_functions off nothing is saved or restored: the sequence is steps 2 to 4.
     this->functions_edits_.begin_write();
-    prepareSetPacket(this->functions_first_packet_, PACKET_LEN);
-    prepareSetPacket(this->functions_second_packet_, PACKET_LEN);
-    if (!this->profile_->encode_functions(this->functions_first_packet_, this->functions_second_packet_, functions)) {
-        return false;
-    }
-
     this->functions_write_in_flight_ = true;   // from here every end of the attempt is counted once
-    this->functions_first_packet_[21] = checkSum(this->functions_first_packet_, 21);
-    this->functions_second_packet_[21] = checkSum(this->functions_second_packet_, 21);
-
-    // Sequence, each step sent once the previous one is answered:
-    //   settings read (0x02, saves the power) -> part 1 -> part 2 -> power-on write (restores it)
-    // With restore_state_after_functions off nothing is saved or restored: the sequence is part 1 -> part 2.
+    this->functions_write_part_failed_ = false;
+    this->functions_write_stage_ = FunctionsWriteStage::READ_BEFORE;
     this->functions_snapshot_.discard();
     if (this->functions_snapshot_.enabled()) {
         this->sendFunctionsSettingsSavePower();
     } else {
-        this->sendFirstFunctionsPacket();
+        this->sendFunctionsReadPart1();
     }
 
     return true;

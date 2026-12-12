@@ -203,11 +203,17 @@ public:
         this->edits_.emplace_back(code, value);
     }
     /// Put the edits on top of freshly decoded values. `Functions` needs `bool setValue(int, int)`.
+    /// @return false when `setValue` rejects an edit (code or value out of range): such an edit can never
+    ///         be written, and reporting the write as done would be wrong. Every edit is still tried.
     template <class Functions>
-    void apply(Functions& functions) const {
+    bool apply(Functions& functions) const {
+        bool all_applied = true;
         for (const auto& edit : this->edits_) {
-            functions.setValue(edit.first, edit.second);
+            if (!functions.setValue(edit.first, edit.second)) {
+                all_applied = false;
+            }
         }
+        return all_applied;
     }
     /// A write starts with the edits made so far.
     void begin_write() { this->sent_ = this->edits_.size(); }

@@ -643,7 +643,13 @@ void CN105Climate::onFunctionsReadReply(uint8_t code) {
 // and write it back (0x1F -> 0x21).
 void CN105Climate::writeFunctionsTable() {
     this->functions_write_stage_ = FunctionsWriteStage::WRITE;
-    this->functions_edits_.apply(this->functions);
+    if (!this->functions_edits_.apply(this->functions)) {
+        // An edit the table rejects (code or value out of range) can never be written: writing the rest
+        // would report a success that did not happen. Fail the attempt (the power still goes back).
+        ESP_LOGW(LOG_FUNCTIONS_TAG, "setFunctions aborted: a changed code or value is not valid");
+        this->abortFunctionsWrite();
+        return;
+    }
     prepareSetPacket(this->functions_first_packet_, PACKET_LEN);
     prepareSetPacket(this->functions_second_packet_, PACKET_LEN);
     if (!this->profile_->encode_functions(this->functions_first_packet_, this->functions_second_packet_, this->functions)) {
@@ -789,6 +795,10 @@ void CN105Climate::writeFunctionsPowerRestore(const char* power) {
 #endif
         const auto previous = this->wantedSettings;
         this->wantedSettings.resetSettings();
+        // resetSettings() keeps the last user vane so that later SET packets re-send it. Here it would
+        // make this packet set the vane too, overriding a change made with the IR remote since.
+        // `previous` below puts it back for the packets that do want it.
+        this->wantedSettings.clearLastUserSettings();
         this->wantedSettings.power = power;
         this->createPacket(packet);
         this->wantedSettings = previous;

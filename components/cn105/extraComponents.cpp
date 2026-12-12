@@ -176,7 +176,14 @@ void CN105Climate::set_functions_set_button(FunctionsButton* Button) {
         }
 
         ESP_LOGI(LOG_CYCLE_TAG, "Setting code %i to value %i", this->functions_code_, this->functions_value_);
-        this->functions.setValue(this->functions_code_, this->functions_value_);
+        if (!this->functions.setValue(this->functions_code_, this->functions_value_)) {
+            // out of range: it could never be written, so do not start a write for it
+            ESP_LOGW(LOG_CYCLE_TAG, "Invalid function code %i or value %i", this->functions_code_, this->functions_value_);
+            if (this->Functions_sensor_ != nullptr) {
+                this->Functions_sensor_->publish_state("Invalid function code or value.");
+            }
+            return;
+        }
         this->functions_edits_.add(this->functions_code_, this->functions_value_);
 
         if (this->Functions_sensor_ != nullptr) {

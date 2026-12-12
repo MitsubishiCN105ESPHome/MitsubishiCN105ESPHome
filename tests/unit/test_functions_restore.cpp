@@ -646,3 +646,116 @@ TEST(FunctionsReportedPower, AnUnknownByteIsNotAPower) {
     data[3] = 0x7F;
     EXPECT_EQ(esphome::cn105::HeatPumpProtocol::reported_power(data), nullptr);
 }
+
+// ----------------------------------------------------------------------------
+// The power restore packet sets the power and nothing else
+// ----------------------------------------------------------------------------
+//
+// writeFunctionsPowerRestore() builds the packet from a wantedSettings that holds only the power.
+// resetSettings() keeps the last user vane for later SET packets, so without clearLastUserSettings()
+// the restore would also set the vane, overriding a change made with the IR remote in the meantime.
+
+namespace {
+
+struct RestorePacket {
+    uint8_t bytes[PACKET_LEN] = {};
+    RestorePacket(wantedHeatpumpSettings& wanted) {
+        const heatpumpSettings current{};
+        esphome::cn105::HeatPumpProtocol::encode_control(bytes, wanted, current, false, false, false, false);
+    }
+};
+
+// wantedSettings after the user set a vane earlier in the session and that command was sent
+wantedHeatpumpSettings wantedAfterAUserVaneChange() {
+    wantedHeatpumpSettings wanted{};
+    esphome::cn105::HeatPumpProtocol::set_vane_setting(wanted, "\xE2\x86\x93", 1000);   // "↓"
+    wanted.resetSettings();   // as after the write: pending change gone, last user vane kept
+    return wanted;
+}
+
+}  // namespace
+
+TEST(FunctionsPowerRestorePacket, WithoutClearingTheLastUserVaneItWouldSetTheVaneToo) {
+    wantedHeatpumpSettings wanted = wantedAfterAUserVaneChange();
+    ASSERT_NE(wanted.last_user_vane, nullptr);
+    wanted.power = "ON";
+    const RestorePacket packet(wanted);
+    EXPECT_NE(packet.bytes[6] & CONTROL_PACKET_1[4], 0) << "documents why the restore has to clear it";
+}
+
+TEST(FunctionsPowerRestorePacket, SetsOnlyThePower) {
+    wantedHeatpumpSettings wanted = wantedAfterAUserVaneChange();
+    wanted.clearLastUserSettings();   // what writeFunctionsPowerRestore() does on its local copy
+    wanted.power = "ON";
+    const RestorePacket packet(wanted);
+    EXPECT_EQ(packet.bytes[6], CONTROL_PACKET_1[0]) << "only the power bit may be set";
+    EXPECT_EQ(packet.bytes[7], 0);
+    EXPECT_EQ(packet.bytes[8], POWER[1]);
+    EXPECT_EQ(packet.bytes[12], 0) << "no vane";
+}
+
+TEST(FunctionsPowerRestorePacket, TheQueuedWantedSettingsAreNotTouched) {
+    // writeFunctionsPowerRestore() works on a copy and puts the original back: a pending user change
+    // and the last user vane must both survive for the packets that do want them
+    wantedHeatpumpSettings queued = wantedAfterAUserVaneChange();
+    queued.fan = "2";
+    queued.hasChanged = true;
+    const wantedHeatpumpSettings previous = queued;
+    {
+        wantedHeatpumpSettings working = queued;
+        working.resetSettings();
+        working.clearLastUserSettings();
+        working.power = "ON";
+        const RestorePacket packet(working);
+        queued = previous;
+    }
+    EXPECT_STREQ(queued.fan, "2");
+    EXPECT_TRUE(queued.hasChanged);
+    EXPECT_NE(queued.last_user_vane, nullptr);
+}
+
+// ----------------------------------------------------------------------------
+// FunctionsEdits
+// ----------------------------------------------------------------------------
+
+namespace {
+
+struct FakeFunctions {
+    std::vector<std::pair<int, int>> applied;
+    bool setValue(int code, int value) {
+        if (code < 101 || code > 128 || value < 1 || value > 3) return false;
+        applied.emplace_back(code, value);
+        return true;
+    }
+};
+
+}  // namespace
+
+TEST(FunctionsEditsApply, PutsEveryEditOnTheTableAndReportsSuccess) {
+    esphome::cn105::FunctionsEdits edits;
+    edits.add(101, 2);
+    edits.add(125, 3);
+    FakeFunctions functions;
+    EXPECT_TRUE(edits.apply(functions));
+    ASSERT_EQ(functions.applied.size(), 2u);
+    EXPECT_EQ(functions.applied[0], std::make_pair(101, 2));
+    EXPECT_EQ(functions.applied[1], std::make_pair(125, 3));
+}
+
+TEST(FunctionsEditsApply, ReportsAnEditTheTableRejectsButStillTriesTheOthers) {
+    // reporting a write as done when an edit could not be applied would be wrong
+    esphome::cn105::FunctionsEdits edits;
+    edits.add(150, 2);      // no such code
+    edits.add(101, 2);
+    FakeFunctions functions;
+    EXPECT_FALSE(edits.apply(functions));
+    ASSERT_EQ(functions.applied.size(), 1u);
+    EXPECT_EQ(functions.applied[0], std::make_pair(101, 2));
+}
+
+TEST(FunctionsEditsApply, NoEditsIsASuccess) {
+    esphome::cn105::FunctionsEdits edits;
+    FakeFunctions functions;
+    EXPECT_TRUE(edits.apply(functions));
+    EXPECT_TRUE(functions.applied.empty());
+}

@@ -49,9 +49,8 @@ inline HeatCoolDrive heat_cool_drive(
 
 /// Single setpoint for hardware AUTO inside a HEAT_COOL band: the band edge on the
 /// side AUTO is running (low while heating, high while cooling), so following the
-/// outdoor unit's direction idles anywhere in the band. Before AUTO has reported a
-/// direction, the midpoint keeps any first move inside the band.
-/// @param last_dir  Last direction AUTO reported (UNKNOWN until it reports one)
+/// outdoor unit's direction idles anywhere in the band. With no known edge, use the midpoint.
+/// @param last_dir  Last direction AUTO reported or the edge restored from the head
 inline float heat_cool_auto_setpoint(float low, float high, AutoDirection last_dir) {
     if (last_dir == AutoDirection::HEAT) return low;
     if (last_dir == AutoDirection::COOL) return high;
@@ -183,12 +182,20 @@ class HeatCoolController {
     /// Takes over the drive a head already runs, after a reboot or a reconnect. The
     /// caller has checked it with could_have_set().
     /// @param target  NaN when the reply carries no setpoint of its own
-    void adopt(const char *mode, float target, uint32_t now) {
+    /// @param low  lower edge as the head reports it
+    /// @param high  upper edge as the head reports it
+    void adopt(const char *mode, float target, float low, float high, uint32_t now) {
         if (drive_ != HeatCoolDrive::NONE || mode == nullptr) return;
         if (std::strcmp(mode, "HEAT") == 0) drive_ = HeatCoolDrive::HEAT;
         else if (std::strcmp(mode, "COOL") == 0) drive_ = HeatCoolDrive::COOL;
         else if (std::strcmp(mode, "AUTO") == 0) drive_ = HeatCoolDrive::AUTO;
         else return;
+        // AUTO_OFF gives no direction. Keep an adopted edge without treating it
+        // as evidence that the head is heating or cooling.
+        if (drive_ == HeatCoolDrive::AUTO && low != high) {
+            if (target == low) last_edge_ = AutoDirection::HEAT;
+            if (target == high) last_edge_ = AutoDirection::COOL;
+        }
         switched_ms_ = now;
         last_target_ = target;
         seen_mode_ = heat_cool_mode_name(drive_);

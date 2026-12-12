@@ -406,10 +406,15 @@ void HeatPumpProfile::reconcile_power_mode(heatpumpSettings& settings, bool upda
         // The remote switched the head off, or to DRY or FAN. Otherwise restore_setpoints
         // would bring HEAT_COOL back after a reboot.
         this->save_setpoints();
-    } else if (managed && settings_carry_temperature_ && settings.mode != nullptr && settings.power != nullptr &&
+    } else if (managed && heat_cool_.drive() == cn105_protocol::HeatCoolDrive::NONE &&
+               settings_carry_temperature_ && settings.mode != nullptr && settings.power != nullptr &&
                strcmp(settings.power, "ON") == 0) {
         // decode_settings() has checked that band control could have set this itself.
-        heat_cool_.adopt(settings.mode, settings.temperature, CUSTOM_MILLIS);
+        const auto readback = [this](float edge) {
+            return HeatPumpProtocol::readback_temperature(edge, use_temperature_encoding_b_, hp_.use_msz_a24na_setpoint_table_);
+        };
+        heat_cool_.adopt(settings.mode, settings.temperature, readback(hp_.getTargetTemperatureLow()),
+                         readback(hp_.getTargetTemperatureHigh()), CUSTOM_MILLIS);
     }
 }
 

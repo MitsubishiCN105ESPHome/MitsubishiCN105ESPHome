@@ -17,7 +17,7 @@ protected:
     bool pending = false;
     uint32_t now = 100, poll_ms = 2000;
 
-    void SetUp() override { controller.adopt(head_mode, head_target, now); report_direction(0x00); }
+    void SetUp() override { controller.adopt(head_mode, head_target, low, high, now); report_direction(0x00); }
 
     // Called for the 0x09 reply of a poll unless the test says it is the room reply.
     std::optional<HeatCoolCommand> update(bool user_command = false, bool direction_reply = true) {
@@ -361,14 +361,14 @@ TEST_F(HeatCoolControllerTest, ReconnectKeepsARequestFromHomeAssistantOnly) {
     expect_decision(HeatCoolDrive::AUTO, 21.5f, true);
     controller.reconnected();
     EXPECT_EQ(controller.drive(), HeatCoolDrive::AUTO);
-    controller.adopt("COOL", 24, now); // the first reply after the reconnect
+    controller.adopt("COOL", 24, low, high, now); // the first reply after the reconnect
     EXPECT_EQ(controller.drive(), HeatCoolDrive::AUTO);
 
     // An unconfirmed write cannot establish authority in a new session.
     controller.transmitted(now);
     controller.reconnected();
     EXPECT_EQ(controller.drive(), HeatCoolDrive::NONE);
-    controller.adopt("AUTO", 22, now);
+    controller.adopt("AUTO", 22, low, high, now);
     report_direction(0x00);
     expect_command(HeatCoolDrive::AUTO, 21.5f);
 }
@@ -428,7 +428,7 @@ TEST_F(HeatCoolControllerTest, ReplyBeforeTheWriteIsTheStateAHomeAssistantReques
 
 TEST_F(HeatCoolControllerTest, UnknownSetpointCannotExplainRequestedModeWithForeignTarget) {
     controller = {};
-    controller.adopt("AUTO", NAN, now);
+    controller.adopt("AUTO", NAN, low, high, now);
     report_direction(0x00);
     room = 20.5f;
     expect_request(HeatCoolDrive::HEAT, 21);
@@ -446,7 +446,7 @@ TEST_F(HeatCoolControllerTest, ObservedStateDoesNotReplaceWhatBandControlTracks)
 
 TEST_F(HeatCoolControllerTest, AdoptionWithoutASetpointLearnsTheFirstOne) {
     controller = {};
-    controller.adopt("AUTO", NAN, now);
+    controller.adopt("AUTO", NAN, low, high, now);
     EXPECT_EQ(controller.settings_report("AUTO", NAN, now, poll_ms), HeatCoolReadback::OURS);
     EXPECT_EQ(controller.settings_report("AUTO", 22, now, poll_ms), HeatCoolReadback::OURS);
     report_direction(0x00);
@@ -524,7 +524,7 @@ TEST_F(HeatCoolControllerTest, RebootAdoptsRunningModeAndDisconnectClearsDirecti
         head_target = 22;
         if (mode == HeatCoolDrive::HEAT) head_target = low;
         if (mode == HeatCoolDrive::COOL) head_target = high;
-        controller.adopt(head_mode, head_target, now);
+        controller.adopt(head_mode, head_target, low, high, now);
         EXPECT_EQ(controller.drive(), mode);
         EXPECT_FALSE(update());
         EXPECT_EQ(report(), HeatCoolReadback::OURS);
@@ -533,17 +533,19 @@ TEST_F(HeatCoolControllerTest, RebootAdoptsRunningModeAndDisconnectClearsDirecti
     EXPECT_FALSE(update());
     head_mode = "AUTO";
     head_target = 23;
-    controller.adopt(head_mode, head_target, now);
+    controller.adopt(head_mode, head_target, low, high, now);
     EXPECT_FALSE(update());
     report_direction(0x00);
-    expect_command(HeatCoolDrive::AUTO, 22);
+    EXPECT_FALSE(update());
+    room = 24;  // The high edge alone is no evidence that AUTO is cooling.
+    expect_request(HeatCoolDrive::COOL, high);
 }
 
 TEST_F(HeatCoolControllerTest, AdoptedAutoKeepsItsEdgeUntilTheDirectionOfThatPollArrives) {
     // Reconnect while AUTO heats toward the low edge with the room still below it.
     controller = {};
     room = 20.4f;
-    controller.adopt("AUTO", low, now);
+    controller.adopt("AUTO", low, low, high, now);
     EXPECT_FALSE(update());
     report_direction(0x02);
     EXPECT_FALSE(update());
@@ -551,7 +553,7 @@ TEST_F(HeatCoolControllerTest, AdoptedAutoKeepsItsEdgeUntilTheDirectionOfThatPol
 
     // The same reconnect with AUTO cooling asks for explicit HEAT once that is known.
     controller = {};
-    controller.adopt("AUTO", low, now);
+    controller.adopt("AUTO", low, low, high, now);
     EXPECT_FALSE(update());
     report_direction(0x01);
     expect_request(HeatCoolDrive::HEAT, low);
@@ -559,16 +561,17 @@ TEST_F(HeatCoolControllerTest, AdoptedAutoKeepsItsEdgeUntilTheDirectionOfThatPol
 
 TEST_F(HeatCoolControllerTest, AdoptedDriveStopsWaitingWhenNoDirectionIsReported) {
     controller = {};
-    controller.adopt("AUTO", low, now);
+    controller.adopt("AUTO", low, low, high, now);
     now += 59999;
     EXPECT_FALSE(update());
     ++now;
     expect_request(HeatCoolDrive::AUTO, 22);
 
-    // A band edit is never held back.
+    // A band edit is never held back and uses the adopted edge.
     controller = {};
-    controller.adopt("AUTO", low, now);
-    expect_request(HeatCoolDrive::AUTO, 22, true);
+    controller.adopt("AUTO", low, low, high, now);
+    low = 20;
+    expect_request(HeatCoolDrive::AUTO, low, true);
 }
 
 TEST_F(HeatCoolControllerTest, NothingIsRequestedBeforeTheHeadReportsOrHomeAssistantAsks) {
@@ -672,7 +675,7 @@ TEST(HeatCoolAdoptionTest, OnlyARunningHeadInADriveModeWithASetpointIsJudged) {
     EXPECT_FALSE(taken_over(fresh));
     report.power = "ON";
     HeatCoolController running;
-    running.adopt("AUTO", 21, 0);  // a session that has the head already judges by its readback
+    running.adopt("AUTO", 21, 21, 24, 0);  // a session that has the head already judges by its readback
     EXPECT_FALSE(taken_over(running));
 }
 

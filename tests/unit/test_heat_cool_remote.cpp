@@ -134,7 +134,9 @@ protected:
             mode = HeatPumpProtocol::reconcile_power_mode(report, current, mode, true, true);
             if (managed && !manages()) saved_mode = mode;
             else if (managed && carries && std::strcmp(report.power, "ON") == 0)
-                controller.adopt(report.mode, report.temperature, now);
+                controller.adopt(report.mode, report.temperature,
+                                 HeatPumpProtocol::readback_temperature(band.low, true, false),
+                                 HeatPumpProtocol::readback_temperature(band.high, true, false), now);
         }
         reevaluate(false);
         if (wanted.vane == nullptr &&

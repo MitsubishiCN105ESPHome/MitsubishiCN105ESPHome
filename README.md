@@ -366,11 +366,12 @@ instead of direction
 ([captures](https://github.com/MitsubishiCN105ESPHome/MitsubishiCN105ESPHome/issues/768)).
 
 In HEAT_COOL, the head stays in hardware AUTO inside the band and targets the heating
-or cooling edge. Before the first direction, or after direction reports stop for at
-least one minute and three poll intervals, it uses the midpoint. After a reboot or
-reconnect it keeps the mode and setpoint the head reports until the first direction
-report of the new session, for at most that same interval. At 0.5 °C beyond an edge it
-can switch to explicit HEAT or COOL. After the room recovers it returns to AUTO
+or cooling edge. If neither edge is known, it uses the midpoint. After a reboot or
+reconnect, an idle head reporting AUTO at a band edge keeps that setpoint while it
+reports AUTO_OFF. A heating or cooling report selects the corresponding edge.
+If reports stop for at least one minute and three poll intervals, the controller
+forgets the edge and uses the midpoint. At 0.5 °C beyond an edge it can switch
+to explicit HEAT or COOL. After the room recovers it returns to AUTO
 following a 10-minute minimum dwell. Editing the band can release the dwell early.
 
 The remote stays in charge. The commands band control sends on its own carry a mode
@@ -400,10 +401,11 @@ Band control sees the remote only in the settings replies. A change made with th
 remote between the last settings reply before one of these commands and the reply
 that confirms the command can be overwritten by it. After a reboot with
 `restore_setpoints`, or a reconnect, band control continues only from a mode and
-setpoint it could have set for the band: AUTO at an edge or the midpoint, HEAT at the
-low edge, COOL at the high edge. Anything else was chosen with the remote in the
-meantime and is kept, as above. A remote choice that happens to be one of those
-cannot be told apart.
+setpoint it could have set for the band. These are AUTO at an edge or the midpoint,
+HEAT at the low edge and COOL at the high edge. If the remote chose one of those
+combinations while disconnected, band control resumes and can change it. For
+example, with a 21–23 °C band and the room at 22 °C, HEAT at 21 °C returns to
+AUTO after the dwell. HEAT at 22 °C stays under remote control.
 
 #### Lossnay example
 

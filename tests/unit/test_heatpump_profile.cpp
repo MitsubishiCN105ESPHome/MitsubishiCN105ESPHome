@@ -18,6 +18,7 @@ class BandProfile : public ::testing::Test {
 protected:
     CN105Climate hp;
     uint8_t mode = 8, vane = 0, fan = 0, wide = 0;
+    uint8_t submode = 2;  // AUTO_HEAT
     float target = 21, room = 22;
     bool on = true;
     std::vector<std::array<uint8_t, 22>> writes;
@@ -44,7 +45,7 @@ protected:
         hp.statusChanged(hp.profile.decode_room_status(data, hp.currentStatus));
         std::fill_n(hp.data, sizeof(hp.data), 0);
         hp.data[0] = 9;
-        hp.data[5] = 2;  // AUTO_HEAT, including on heads that give no OFF hint
+        hp.data[5] = submode;
         hp.profile.decode_submode();
     }
     void send(bool apply = true) {
@@ -222,6 +223,52 @@ TEST_F(BandProfile, RestoredBandFollowsWhatTheRemoteChoseDuringTheReboot) {
 TEST_F(BandProfile, RestoredBandResumesOnTheStateBandControlLeft) {
     restore(21, 23);
     expect_resumed();
+}
+
+TEST_F(BandProfile, IdleAutoKeepsTheLowEdgeAfterReconnectUntilCoolingStarts) {
+    establish();
+    reconnect();
+    submode = 0;  // AUTO_OFF
+    polls(40);
+    EXPECT_EQ(hp.mode, CLIMATE_MODE_HEAT_COOL);
+    EXPECT_TRUE(writes.empty());
+    EXPECT_EQ(target, 21);
+
+    submode = 1;  // AUTO_COOL
+    polls(3);
+    ASSERT_EQ(writes.size(), 1U);
+    EXPECT_EQ(mode, 8);
+    EXPECT_EQ(target, 23);
+}
+
+TEST_F(BandProfile, IdleAutoKeepsTheHighEdgeAfterRestoreUntilHeatingStarts) {
+    restore(21, 23);
+    target = 23;
+    submode = 0;
+    polls(40);
+    EXPECT_EQ(hp.mode, CLIMATE_MODE_HEAT_COOL);
+    EXPECT_TRUE(writes.empty());
+    EXPECT_EQ(target, 23);
+
+    submode = 2;  // AUTO_HEAT
+    polls(3);
+    ASSERT_EQ(writes.size(), 1U);
+    EXPECT_EQ(mode, 8);
+    EXPECT_EQ(target, 21);
+}
+
+TEST_F(BandProfile, IdleAutoRecognizesAnEdgeReportedInWholeDegrees) {
+    restore(20.5f, 23);
+    hp.data[0] = 2;
+    hp.data[3] = 1;
+    hp.data[4] = 8;   // AUTO
+    hp.data[5] = 11;  // Encoding A reports 20.5 as 20.
+    hp.profile.decode_settings();
+    submode = 0;
+    telemetry();
+    EXPECT_EQ(hp.mode, CLIMATE_MODE_HEAT_COOL);
+    EXPECT_EQ(hp.currentSettings.temperature, 20);
+    EXPECT_FALSE(hp.wantedSettings.hasChanged);
 }
 
 TEST_F(BandProfile, RestoredBandResumesFromAutoAtTheMidpoint) {

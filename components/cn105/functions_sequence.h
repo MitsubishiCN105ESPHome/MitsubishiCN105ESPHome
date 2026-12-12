@@ -215,6 +215,24 @@ public:
         }
         return all_applied;
     }
+    /// After the read back: compare what the unit holds with the values that were written (the edits
+    /// of begin_write(); edits made since were not part of the write).
+    /// `Functions` needs `int getValue(int)`. `on_mismatch(code, written, read_back)` is called for every
+    /// edit whose value the unit does not hold.
+    /// @return how many edits do not match
+    template <class Functions, class OnMismatch>
+    size_t check_read_back(Functions& functions, OnMismatch&& on_mismatch) const {
+        size_t mismatches = 0;
+        for (size_t i = 0; i < this->sent_ && i < this->edits_.size(); ++i) {
+            const auto& edit = this->edits_[i];
+            const int read_back = functions.getValue(edit.first);
+            if (read_back != edit.second) {
+                on_mismatch(edit.first, edit.second, read_back);
+                ++mismatches;
+            }
+        }
+        return mismatches;
+    }
     /// A write starts with the edits made so far.
     void begin_write() { this->sent_ = this->edits_.size(); }
     /// The write was acknowledged: its edits are in the unit now. Edits made since stay.

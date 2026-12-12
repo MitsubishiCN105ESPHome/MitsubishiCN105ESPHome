@@ -12,7 +12,10 @@
 /// explicit timestamps.
 #include <gtest/gtest.h>
 #include <cstdint>
+#include <array>
+#include <map>
 #include <utility>
+#include <vector>
 #include "functions_restore.h"
 #include "functions_sequence.h"
 #include "heatpump_profile_protocol.h"
@@ -722,10 +725,15 @@ namespace {
 
 struct FakeFunctions {
     std::vector<std::pair<int, int>> applied;
+    std::map<int, int> held;   // what the unit holds, for getValue
     bool setValue(int code, int value) {
         if (code < 101 || code > 128 || value < 1 || value > 3) return false;
         applied.emplace_back(code, value);
         return true;
+    }
+    int getValue(int code) {
+        const auto it = held.find(code);
+        return it == held.end() ? 0 : it->second;
     }
 };
 
@@ -758,4 +766,55 @@ TEST(FunctionsEditsApply, NoEditsIsASuccess) {
     FakeFunctions functions;
     EXPECT_TRUE(edits.apply(functions));
     EXPECT_TRUE(functions.applied.empty());
+}
+
+// ----------------------------------------------------------------------------
+// FunctionsEdits: the read back is compared with what was written
+// ----------------------------------------------------------------------------
+
+TEST(FunctionsEditsReadBack, NothingToReportWhenTheUnitHoldsWhatWasWritten) {
+    esphome::cn105::FunctionsEdits edits;
+    edits.add(101, 2);
+    edits.add(125, 3);
+    edits.begin_write();
+    FakeFunctions functions;
+    functions.held = {{101, 2}, {125, 3}};
+    int calls = 0;
+    EXPECT_EQ(edits.check_read_back(functions, [&](int, int, int) { ++calls; }), 0u);
+    EXPECT_EQ(calls, 0);
+}
+
+TEST(FunctionsEditsReadBack, ReportsEveryValueTheUnitDoesNotHold) {
+    esphome::cn105::FunctionsEdits edits;
+    edits.add(101, 2);
+    edits.add(125, 3);
+    edits.add(127, 1);
+    edits.begin_write();
+    FakeFunctions functions;
+    functions.held = {{101, 1}, {125, 3}};      // 101 was not applied, 127 is gone
+    std::vector<std::array<int, 3>> reported;
+    const size_t mismatches = edits.check_read_back(
+        functions, [&](int code, int written, int read_back) { reported.push_back({code, written, read_back}); });
+    EXPECT_EQ(mismatches, 2u);
+    ASSERT_EQ(reported.size(), 2u);
+    EXPECT_EQ(reported[0], (std::array<int, 3>{101, 2, 1}));
+    EXPECT_EQ(reported[1], (std::array<int, 3>{127, 1, 0}));
+}
+
+TEST(FunctionsEditsReadBack, EditsMadeAfterTheWriteStartedAreNotChecked) {
+    // they were not part of the write: the unit cannot hold them yet
+    esphome::cn105::FunctionsEdits edits;
+    edits.add(101, 2);
+    edits.begin_write();
+    edits.add(125, 3);
+    FakeFunctions functions;
+    functions.held = {{101, 2}};
+    EXPECT_EQ(edits.check_read_back(functions, [](int, int, int) {}), 0u);
+}
+
+TEST(FunctionsEditsReadBack, NoWriteStartedNothingToCheck) {
+    esphome::cn105::FunctionsEdits edits;
+    edits.add(101, 2);
+    FakeFunctions functions;
+    EXPECT_EQ(edits.check_read_back(functions, [](int, int, int) {}), 0u);
 }

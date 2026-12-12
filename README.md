@@ -1163,7 +1163,7 @@ A write is a read-modify-write, in five steps. Every step is sent only once the 
 1. **Snapshot** the power from a `0x02` reply. If that fails, the sequence is aborted before anything is sent to the unit.
 2. **Refresh** the in-memory function table from the unit (`0x20` then `0x22`). If that fails, the sequence is aborted.
 3. **Write** the table (`0x1F` then `0x21`) with only the code(s) you changed applied on top of the table just read. If that fails (no acknowledgement), the sequence goes on to step 4.
-4. **Read back** the table (`0x20` then `0x22`) so the in-memory copy and the entities show what the unit really holds. If that fails, the sequence is aborted.
+4. **Read back** the table (`0x20` then `0x22`) so the in-memory copy and the entities show what the unit really holds. If that fails, the sequence is aborted. When the write was acknowledged, each changed code whose read-back value differs from the value written is logged as a warning (`setFunctions: code N reads back as X, but Y was written`): the unit accepted the write but did not keep it, which can happen when it does not allow that setting to be changed (see `installer_mode`).
 5. **Restore** the power (see below). It is not verified, and it is never retried.
 
 If any of steps 1 to 4 fails, the whole sequence is tried again after the next poll cycle, three attempts in total.

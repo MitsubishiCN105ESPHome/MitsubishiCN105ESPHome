@@ -682,6 +682,12 @@ void CN105Climate::completeFunctionsReadBack() {
         this->failFunctionsWrite();
     } else {
         ESP_LOGD(TAG, "setFunctions complete");
+        // The unit acknowledged the write: does the table read back hold what was written?
+        this->functions_edits_.check_read_back(
+            this->functions, [](int code, int written, int read_back) {
+                ESP_LOGW(LOG_FUNCTIONS_TAG, "setFunctions: code %d reads back as %d, but %d was written",
+                         code, read_back, written);
+            });
         this->functions_write_retry_.succeeded();
         this->functions_edits_.write_done();
         this->endFunctionsWriteAttempt();

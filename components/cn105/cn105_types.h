@@ -138,6 +138,21 @@ static const uint8_t FUNCTIONS_GET_PART1 = 0x20;
 static const uint8_t FUNCTIONS_SET_PART2 = 0x21;
 static const uint8_t FUNCTIONS_GET_PART2 = 0x22;
 
+// A functions access (read or write) can make the unit power itself off. When
+// restore_state_after_functions is on, the power is saved from the 0x02 read right before the
+// access and sent back right after the last functions packet (or after any failure in the sequence).
+// A saved state that was never restored is dropped after this long.
+static const uint32_t FUNCTIONS_SNAPSHOT_MAX_AGE_MS = 10000;
+// A functions read or write is attempted this many times in a row, with a poll cycle between attempts,
+// before it is given up.
+static const uint8_t FUNCTIONS_MAX_ATTEMPTS = 3;
+// Soft timeout of the functions reads (0x20/0x22): a unit that does not answer must not stall the
+// cycle until the cycle timeout.
+static const uint32_t FUNCTIONS_READ_SOFT_TIMEOUT_MS = 1000;
+// A poll cycle held for the power restore resumes by itself after this long. It exceeds the bus reply
+// timeout (2000 ms), so a lost ack is handled by the bus first and this is only the last resort.
+static const uint32_t FUNCTIONS_HOLD_TIMEOUT_MS = 3000;
+
 const uint8_t ESPMHP_MIN_TEMPERATURE = 16;
 const uint8_t ESPMHP_MAX_TEMPERATURE = 26;
 const float ESPMHP_TEMPERATURE_STEP = 0.5;
@@ -205,6 +220,15 @@ struct wantedHeatpumpSettings : heatpumpSettings {
         heatpumpSettings::resetSettings();
         hasChanged = false;
         hasBeenSent = false;
+    }
+
+    // Forget the last user-commanded values, for when HA no longer owns the
+    // heat pump state and re-sending them would override someone else's change.
+    void clearLastUserSettings() {
+        last_user_vane = nullptr;
+        last_user_vane_ms = 0;
+        last_user_temperature = -1.0f;
+        last_user_temperature_ms = 0;
     }
 
     // Trivial copy — all members are scalars

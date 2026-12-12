@@ -30,6 +30,8 @@
 #include "request_scheduler.h"
 #include "connect_handshake.h"
 #include "bus_gate.h"
+#include "functions_restore.h"
+#include "functions_sequence.h"
 #include <esphome/components/sensor/sensor.h>
 #include <esphome/components/button/button.h>
 #include <esphome/components/binary_sensor/binary_sensor.h>
@@ -112,6 +114,7 @@ namespace esphome {
         void set_functions_set_button(FunctionsButton* Button);
         void set_functions_set_code(FunctionsNumber* Number);
         void set_functions_set_value(FunctionsNumber* Number);
+        void set_restore_state_after_functions(bool value) { this->functions_snapshot_.set_enabled(value); }
 
         void set_sub_mode_sensor(esphome::text_sensor::TextSensor* Sub_mode_sensor);
         void set_auto_sub_mode_sensor(esphome::text_sensor::TextSensor* Auto_sub_mode_sensor);
@@ -318,7 +321,7 @@ namespace esphome {
 
 
         void functionsArrived();
-        bool setFunctions(heatpumpFunctions const& functions);
+        bool setFunctions();
         bool isGetFunctions_ = false;
         bool isSetFunctions_ = false;
 
@@ -401,7 +404,9 @@ namespace esphome {
         int lookupByteMapIndex(const int valuesMap[], int len, int lookupValue, const char* debugInfo = "");
 
         // Returns true when the bytes were written. On false the link has been reset
-        // (reconnectUART) and the bus claim released; the CALLER keeps its own intent queued.
+        // (reconnectUART) and the bus claim released; the CALLER keeps its own intent queued,
+        // except for steps of a functions sequence (power restore included) which are never queued:
+        // a read or write is tried again as a whole (a limited number of times).
         bool writePacket(uint8_t* packet, int length, bool checkIsActive = true);
         void prepareInfoPacket(uint8_t* packet, int length);
         void prepareSetPacket(uint8_t* packet, int length);
@@ -525,10 +530,77 @@ namespace esphome {
         void save_setpoint_state_();
         // Records the one request that is waiting for a heat pump reply. Every sender claims it
         // before writing and every reply is matched against it (see bus_gate.h).
+        // WRITES ARE SEQUENTIAL: claim -> write -> wait for reply or timeout -> next packet, in the cycle or,
+        // when no cycle runs, in loop(). A handler that writes next claims the bus in the same call that
+        // handled the previous reply/timeout, so that claim cannot fail (no queue, no retry). Read the
+        // BUS DISCIPLINE section of bus_gate.h before adding a sender or changing a sequence.
         cn105::BusGate bus_gate_;
+        uint8_t functions_first_packet_[PACKET_LEN] = {};
         uint8_t functions_second_packet_[PACKET_LEN] = {};
         void handleHeatpumpAck();
+        void sendFirstFunctionsPacket();
         void sendSecondFunctionsPacket();
+        void sendFunctionsSettingsSavePower();
         void checkBusTimeout();
+
+        // Put the unit's power back after a functions read/write (it can power the unit off).
+        // Everything below does nothing unless restore_state_after_functions is on.
+        // Decisions live in cn105::FunctionsSnapshot (functions_restore.h); the bus layout of the
+        // read and write sequences lives in functions_sequence.h.
+        //   read:  0x02 (save) -> 0x20 -> 0x22 -> power-on write -> rest of the cycle
+        //   write: 0x02 (save) -> 0x20 -> 0x22 (refresh) -> 0x1F -> 0x21 (changed codes only)
+        //          -> 0x20 -> 0x22 (read back) -> power-on write
+        // Any failure in between restores the power too. Nothing is checked afterwards: the sequence is
+        // kept tight so that a power change made meanwhile (IR remote) is never overridden.
+        // A failed save aborts the sequence.
+        cn105::FunctionsSnapshot functions_snapshot_;
+        cn105::FunctionsReadSupport functions_reads_;
+        cn105::FunctionsWriteRetry functions_write_retry_;
+        // Function values the user changed that the unit does not hold yet: put back over every read reply
+        cn105::FunctionsEdits functions_edits_;
+        // The request that holds the cycle for the restore in flight: its ack resumes the cycle after it.
+        // 0 when no cycle is waiting (a write).
+        uint8_t functions_restore_resume_code_ = 0;
+        // Send the saved power right away.
+        // @return true when a power-on write was started (its ack calls finishFunctionsRestore());
+        //         false when there is nothing to restore (nothing saved, was off, option off)
+        bool beginFunctionsRestore(uint8_t resumeCode);
+        bool startFunctionsPowerRestore(const char* power, uint8_t resumeCode);
+        // The functions sensor said "Operation pending, please wait." and the operation was given up:
+        // show "Operation failed." instead. It stays until the table is published again: by the next
+        // successful write (its step 4) or any later read.
+        void publishFunctionsFailed();
+        // A new functions write from the user (set button, hardware setting)
+        void requestFunctionsWrite();
+        // An attempt at a write failed: ask for another one, or give the write up. Counts an attempt once,
+        // however many handlers notice the failure (a failed write, a bus timeout, a link reset).
+        void failFunctionsWrite();
+        // A write attempt has started and has not ended yet (completed or failed)
+        bool functions_write_in_flight_ = false;
+        // Where the write sequence is. READ_BEFORE = step 2, WRITE = step 3, READ_AFTER = step 4.
+        enum class FunctionsWriteStage : uint8_t { NONE, READ_BEFORE, WRITE, READ_AFTER };
+        FunctionsWriteStage functions_write_stage_ = FunctionsWriteStage::NONE;
+        // Step 3 got no ack: step 4 still runs, then the attempt is counted as failed
+        bool functions_write_part_failed_ = false;
+        // Steps 2 and 4: read the unit's table (0x20 -> 0x22) into the in-memory copy.
+        // Each one claims the bus in the call that handled the previous reply or timeout.
+        void sendFunctionsReadPart1();
+        void sendFunctionsReadPart2();
+        void onFunctionsReadReply(uint8_t code);
+        // Step 3: put the user's edits on the refreshed table, encode it and send 0x1F
+        void writeFunctionsTable();
+        // Step 3 got no ack: go on to step 4
+        void onFunctionsWriteNotAcked();
+        // Step 4 done: publish the table if the write succeeded (it replaces "Operation pending"; a failed
+        // attempt leaves the text alone), end the attempt, then step 5
+        void completeFunctionsReadBack();
+        // The attempt is over (completed or counted as failed): forget where it was
+        void endFunctionsWriteAttempt();
+        void finishFunctionsRestore();
+        // A failure in a write sequence: restore the power, and count the failed attempt
+        void abortFunctionsWrite();
+        // Write a settings packet that sets the power and nothing else, right now (not queued)
+        void writeFunctionsPowerRestore(const char* power);
+        void onFunctionsSavePowerReply();
     };
 }

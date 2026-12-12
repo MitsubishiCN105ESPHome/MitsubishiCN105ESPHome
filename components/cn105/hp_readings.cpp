@@ -73,6 +73,16 @@ void CN105Climate::getPowerFromResponsePacket() {
 
 void CN105Climate::getSettingsFromResponsePacket() {
     this->profile_->decode_settings();
+    // Only a power the reply really carries counts (not the previous one kept for display).
+    const char* power = this->profile_->reported_power(this->data);
+    // The settings read succeeded: save the power it reported. A functions access starts from this save
+    // (it stays valid until another 0x02, a settings write, a user change of power, or a link
+    // reset makes it stale).
+    heatpumpSettings reported = this->currentSettings;
+    reported.power = power;
+    if (this->functions_snapshot_.capture(reported, CUSTOM_MILLIS)) {
+        ESP_LOGV(LOG_FUNCTIONS_TAG, "Saved unit power state (power=%s)", this->functions_snapshot_.saved().power);
+    }
 }
 
 void CN105Climate::getRoomTemperatureFromResponsePacket() {
@@ -131,8 +141,23 @@ void CN105Climate::getDataFromResponsePacket() {
     const uint8_t code = this->data[0];
     // Replies are matched to requests by order only: one that no request is waiting for
     // (after a timeout, a duplicate) is ignored.
-    if (!this->bus_gate_.complete(cn105::BusResponse::DATA, CUSTOM_MILLIS, code).has_value()) {
+    const std::optional<cn105::BusRequestKind> completed_kind =
+        this->bus_gate_.complete(cn105::BusResponse::DATA, CUSTOM_MILLIS, code);
+    if (!completed_kind.has_value()) {
         ESP_LOGD("Decoder", "Ignoring data reply 0x%02X: no request is waiting for it", code);
+        return;
+    }
+    // The settings read that starts a functions write is not a poll request: the scheduler knows 0x02
+    // and would drop its reply as a duplicate, so it is handled by the claim it completes.
+    if (*completed_kind == cn105::BusRequestKind::FUNCTIONS_SAVE_POWER) {
+        this->onFunctionsSavePowerReply();
+        return;
+    }
+    // Likewise the table reads (0x20, 0x22) of steps 2 and 4 of a functions write: they are not poll requests,
+    // so the scheduler must not see them. The claim they complete tells which step this is.
+    if (*completed_kind == cn105::BusRequestKind::FUNCTIONS_READ_PART1 ||
+        *completed_kind == cn105::BusRequestKind::FUNCTIONS_READ_PART2) {
+        this->onFunctionsReadReply(code);
         return;
     }
     if (this->scheduler_.process_response(code)) {

@@ -108,6 +108,18 @@ namespace esphome {
         void enable_request(uint8_t code);
 
         /**
+         * @brief Forget the soft failures of a request, so it gets its full number of attempts again
+         * @param code The request code
+         */
+        void reset_failures(uint8_t code);
+
+        /**
+         * @brief Is the request with this code disabled?
+         * @return true when disabled or not registered
+         */
+        bool is_disabled(uint8_t code) const;
+
+        /**
          * @brief Bypass the interval timer of a request by its code
          * @param code The request code to bypass
          */
@@ -153,6 +165,19 @@ namespace esphome {
         const InfoRequest* awaiting_request() const;
 
         /**
+         * @brief Continue the cycle after a request that held it (InfoRequest::holdNext / onTimeout).
+         *
+         * Arms the same idle gap as a normal reply, then sends the next request. Does nothing when
+         * the cycle is not held: the hold may already have timed out, been reset by a link drop, or
+         * this may be a duplicate call, and none of these may fork the cycle.
+         * @param previous_code The code of the request that held the cycle
+         */
+        void resume_after(uint8_t previous_code, CN105Climate* context = nullptr);
+
+        /// True while a request holds the cycle
+        bool is_held() const { return held_; }
+
+        /**
          * @brief Forget every in-flight request (link dropped or a new session started).
          *
          * Clears `awaiting` so replies and soft-timeout timers belonging to the dead session are
@@ -178,6 +203,15 @@ namespace esphome {
         AbandonCallback abandon_callback_;          // Callback to stop waiting after a soft timeout
         std::string next_timeout_name_ = "info_next_after_response";  // set_timeout keeps the name pointer
         uint32_t session_ = 0;                      // bumped when in-flight work is forgotten; a gap timer armed before that is stale
+        std::string hold_timeout_name_ = "info_hold_timeout";  // set_timeout keeps the name pointer
+        bool held_ = false;                         // a request holds the cycle (see InfoRequest::holdNext)
+        uint32_t hold_token_ = 0;                   // identifies the current hold: a hold timer of an earlier one is stale
+
+        /// Hold the cycle after `code`, for at most timeout_ms.
+        /// @return false when it cannot be bounded by a timer (no timeout callback): the cycle is then not held
+        bool hold_cycle_(uint8_t code, uint32_t timeout_ms);
+        /// Arm the idle gap, then send the request after `previous_code` (or end the cycle)
+        void schedule_next_(uint8_t previous_code, CN105Climate* context);
 
         /**
          * @brief Sends a specific request by its code

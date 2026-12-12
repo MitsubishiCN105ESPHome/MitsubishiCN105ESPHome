@@ -29,6 +29,25 @@ namespace esphome {
         // Optional response handler invoked when the matching response (code) is received
         std::function<void(CN105Climate&)> onResponse;
 
+        // Optional: called right after onResponse. Returning true takes the cycle over (e.g. to send the
+        // functions power restore): the scheduler sends nothing more until the owner calls
+        // RequestScheduler::resume_after(code), or until hold_timeout_ms has passed, whichever comes first.
+        // A held cycle can therefore never stall.
+        // Bus discipline (see bus_gate.h): the handler runs in the call that received the reply, so the
+        // previous request is complete and the bus is free. Whatever it sends must claim the bus in that
+        // same call (before returning true), and the owner resumes the cycle only when that packet's reply
+        // or timeout has arrived: send -> wait for reply/timeout -> send next. Never leave the bus idle
+        // between the handler and the claim.
+        std::function<bool(CN105Climate&)> holdNext;
+
+        // Optional: called when the request is given up on after a soft timeout (after failures and
+        // disabled were updated). Same contract as holdNext: true holds the cycle for hold_timeout_ms at most.
+        // @param disabled  the request has just been disabled (not supported): do not retry it
+        std::function<bool(CN105Climate&, bool disabled)> onTimeout;
+
+        // Longest a hold taken by holdNext/onTimeout may last
+        uint32_t hold_timeout_ms = 3000;
+
         InfoRequest(
             const char* id,
             const char* description,
@@ -37,7 +56,7 @@ namespace esphome {
             uint32_t soft_timeout_ms = 0,
             uint32_t interval_ms = 0,
             const char* log_tag = nullptr
-        ) : id(id), description(description), code(code), maxFailures(maxFailures), failures(0), disabled(false), awaiting(false), soft_timeout_ms(soft_timeout_ms), interval_ms(interval_ms), last_request_time(0), timeout_name(""), log_tag(log_tag), canSend(nullptr), onResponse(nullptr) {
+        ) : id(id), description(description), code(code), maxFailures(maxFailures), failures(0), disabled(false), awaiting(false), soft_timeout_ms(soft_timeout_ms), interval_ms(interval_ms), last_request_time(0), timeout_name(""), log_tag(log_tag), canSend(nullptr), onResponse(nullptr), holdNext(nullptr) {
             char buf[32];
             std::snprintf(buf, sizeof(buf), "info_timeout_0x%02X", code);
             timeout_name = buf;

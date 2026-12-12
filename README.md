@@ -259,6 +259,8 @@ Handshake replies that do not answer the pending CONNECT (a `0x7A` after `0x5B`,
 > [!NOTE]
 > **Behaviour change for existing `installer_mode` users.** Earlier versions sent `0x5B` *instead of* `0x5A`, and went back to `0x5A` if the unit did not answer within 10 s. The component now always sends `0x5A` first and uses `0x5B` only as an upgrade, with a 5 s fallback. A unit that ignores `0x5B` therefore ends up on a working standard session without a reconnect. It is not yet documented which units need `0x5B` to follow `0x5A` rather than replace it. If `installer_mode` worked for you before and no longer does, please open an issue with your model and the `CN105_CONN` logs (set `CN105_CONN: DEBUG`).
 
+`restore_state_after_functions` protects against units that power themselves off after a Function Settings read or write (`hardware_settings`, or the functions get/set buttons). When it is enabled, the component reads the unit's settings right before the access and remembers whether the unit was **on**. Right after the last functions packet, if the unit was on, it sends a power-on command: the access is assumed to have switched the unit off. A unit that was off is left off. Default is `false`; set it to `true` to enable. See [Restoring the unit state after a functions access](#restoring-the-unit-state-after-a-functions-access).
+
 `fahrenheit_compatibility` improves compatibility with HomeAssistant installations using Fahrenheit units. Mitsubishi uses a custom lookup table to convert F to C which doesn't correspond to the actual math in all cases. This can result in external thermostats and HomeAssistant "disagreeing" on what the current setpoint is. Setting this value to `standard` (or `alt` for alternative conversion tables) forces the component to use the same lookup tables, resulting in more consistent display of setpoints. For MSZ-A24NA and similar units, use `msz_a24na` to use the MSZ-A24NA Fahrenheit-to-Celsius table. Recommended for Fahrenheit users. (See https://github.com/MitsubishiCN105ESPHome/MitsubishiCN105ESPHome/pull/298.)
 
 `msz_a24na_setpoint_table` enables the alternate temperature setpoint encoding used by some indoor units such as the MSZ-A24NA. Default is `false`. When enabled, setpoints are encoded/decoded with the A24NA lookup table and restricted to 16–31 °C in 0.5 °C steps. If you use Fahrenheit with an A24NA, pair this with `fahrenheit_compatibility: "msz_a24na"`.
@@ -292,6 +294,8 @@ climate:
     connection_bootstrap_delay: 30s
     # Optional: use extended CONNECT handshake (0x5B) for installer/service privileges
     installer_mode: false
+    # Switch the unit back on after a Function Settings read/write, if it was on before (default: false)
+    restore_state_after_functions: false
     # Various optional sensors, not all sensors are supported by all heatpumps
     compressor_frequency_sensor:
       name: Compressor Frequency
@@ -386,7 +390,7 @@ Changes you make while the CN105 link is down or reconnecting are handled as fol
 - **Long `debounce_delay`:** the 30 seconds start after the debounce, so a long `debounce_delay` does not cause changes to be dropped on a healthy link.
 - **Air purifier, night mode, circulator, airflow control:** these stay queued and are not dropped by age. They are sent when the link is back.
 - **Remote temperature:** it is retried until it has been sent. The keep-alive and the timeout fallback described above still apply.
-- **Hardware settings (function codes):** if writing part 1 or part 2 fails, or the unit does not acknowledge it, the write is **not repeated**. The component reads the function settings again so that the entities show what the unit actually holds. This avoids rewriting installer settings blindly after a reconnect, and a half-applied write is visible after the re-read. If a change did not stick, set it again.
+- **Hardware settings (function codes):** a write reads the unit's function table first, applies only the code you changed and writes the table, then reads it back (see the sequence under [Restoring the unit state after a functions access](#restoring-the-unit-state-after-a-functions-access)). If the unit does not answer one of the reads, or part 1 or part 2 of the write fails or is not acknowledged, the whole write is tried again after the next poll cycle, three attempts in total. After the third failure it is dropped, an error is logged and the functions sensor changes from `Operation pending, please wait.` to `Operation failed.`. While a failed write is waiting for its retry the sensor stays on `Operation pending, please wait.`, and after the third failure `Operation failed.` stays until the next successful write or the next read of the function settings (the get button, or the periodic read) replaces it with the table (with `restore_state_after_functions` on, the unit is switched back on after each failed attempt if it was on). Only a write that succeeds publishes the table read back at step 4 to the entities and the functions sensor. If a function read gets no reply, it is tried again on the next cycle. Three failures in a row disable both function reads, and the functions sensor changes to `Operation failed.`; pressing the functions get button tries again, otherwise it stays so until the device restarts.
 
 #### Logger granularity
 
@@ -1142,7 +1146,56 @@ These Mitsubishi resources document the function setting codes for various equip
 > [!WARNING]
 > On at least one ducted P-series unit (PVA with a PAR-40MAAU wired remote), enabling `hardware_settings` switched
 > the unit **off** a few seconds after the ESP connected, even though the settings read back correctly. See
-> #784. Watch the unit's state after the first boot with this block, and remove it if the unit stops.
+> #784. `restore_state_after_functions: true` (off by default) turns the unit back on, but the unit may still stop briefly.
+> Watch the unit's state after the first boot with this block, and remove it if the unit keeps stopping.
+
+### Restoring the unit state after a functions access
+
+Reading or writing Function Settings can make some units power themselves off. The `restore_state_after_functions` option (default `false`) switches the unit back on if it was on before the access.
+
+```text
+read  (in the poll cycle):  0x02 -> 0x20 -> 0x22 -> power-on (if it was on) -> rest of the cycle
+write:                      0x02 -> 0x20 -> 0x22 -> 0x1F -> 0x21 -> 0x20 -> 0x22 -> power-on (if it was on)
+```
+
+A write is a read-modify-write, in five steps. Every step is sent only once the previous one is answered, and claims the bus in that same moment, so nothing else (poll request, settings change, remote temperature) can be sent in the middle of it:
+
+1. **Snapshot** the power from a `0x02` reply. If that fails, the sequence is aborted before anything is sent to the unit.
+2. **Refresh** the in-memory function table from the unit (`0x20` then `0x22`). If that fails, the sequence is aborted.
+3. **Write** the table (`0x1F` then `0x21`) with only the code(s) you changed applied on top of the table just read. If that fails (no acknowledgement), the sequence goes on to step 4.
+4. **Read back** the table (`0x20` then `0x22`) so the in-memory copy and the entities show what the unit really holds. If that fails, the sequence is aborted. When the write was acknowledged, each changed code whose read-back value differs from the value written is logged as a warning (`setFunctions: code N reads back as X, but Y was written`): the unit accepted the write but did not keep it, which can happen when it does not allow that setting to be changed (see `installer_mode`).
+5. **Restore** the power (see below). It is not verified, and it is never retried.
+
+If any of steps 1 to 4 fails, the whole sequence is tried again after the next poll cycle, three attempts in total.
+
+- **When the power is saved:** every settings read (`0x02`) saves the power it reported, so the save always comes from the settings read sent immediately before the access: right before `0x20` in a poll cycle, or at the start of a write. Nothing is saved when the unit did not report its power.
+- **When an access may start:** with the option on, `0x20` (a read, or step 2 of a write) is sent only if the immediately previous settings read succeeded and its saved power is still current. Sending another settings read, a settings write sent outside the cycle, a power change from Home Assistant, a power recovery or a link reset all make the saved power stale. A read is then skipped for that cycle, and a write counts as a failed attempt. Once an access has started, its later packets (`0x22`, and for a write `0x1F`, `0x21` and the read back) are sent without checking again.
+- **When it restores:** right after the last functions packet actually sent is answered (`0x22` for a read, or `0x20` if `0x22` will not follow; the last packet of the read back, `0x22`, for a write). It does not wait for a settings read first: the access is assumed to have switched the unit off. A power-on for a unit that is already on does nothing. A unit that was **off** before the access stays off. During a read, the poll cycle waits for the power-on to be acknowledged (it resumes by itself after 3 s at most, so it cannot stall).
+- **What is re-sent:** power ON only. Mode, setpoint, fan and vanes are not touched, so a change made with the IR remote in the meantime is kept. It is written immediately as its own settings packet, like the functions packets, and is never queued as a pending change. A warning is logged: `Functions access done, switching the unit back on`.
+- **No check afterwards:** the restore is not verified with a settings read. The sequence is kept as tight as possible, so a power change made with the IR remote right after it is never overridden. If the power-on acknowledgment is lost, a warning is logged and the unit may stay off.
+- **When something fails:** any failure in the sequence still sends the power back, then the read or write is tried again:
+  - a function read (`0x20`/`0x22`) gets no reply within 1 s: the read is abandoned, the power is restored, and it is retried (three failures in a row disable both reads)
+  - part 1 or part 2 of a write gets no acknowledgement, or the unit does not answer one of the table reads of the write (steps 2 and 4): the power is restored and the write is tried again after a poll cycle, three attempts in total. A write that got no acknowledgement still reads the table back before the power is restored
+  - if the **save** fails (no reply to the settings read, or no power reported), a write is aborted before anything is sent to the unit, and this counts as one of its attempts. A power value the component does not recognise counts as not reported
+  - a changed code or value that is not valid (a code outside 101 to 128, or a value outside 1 to 3) can never be written: step 3 is aborted, the power is restored, and the write counts as a failed attempt rather than reporting success. The set button rejects such a code or value right away (`Invalid function code or value.` in the functions sensor) and starts no write
+- **When the saved state is discarded without restoring:**
+  - the unit was off before the access
+  - you change the power from Home Assistant, or such a change is already pending (choosing any mode except Off also sets the power to on, so it counts). Setpoint, fan and vane changes do not stop the restore
+  - the access is not finished within 10 s
+  - the link is reset (the connection is rebuilt from scratch). Nothing is queued, so nothing is sent into the new session
+- **With the option off:** no power is saved or restored, and the guards above do not apply. The function reads still run right after the settings read in each cycle, with the same 1 s timeout and retry, and writes have the same limit of three attempts.
+- **Limitations:**
+  - the restore is not queued and not retried. Writes on the bus are strictly sequential (send, wait for the reply or timeout, send the next), so the bus is always free when the restore is due. If it ever is not, that is a sequencing bug: an error starting with `BUG:` is logged (`... unit may be left powered off`) and nothing is sent. See the bus discipline notes in `components/cn105/bus_gate.h` before changing a sender.
+  - it only restores the *power-off* case. Other side effects of a functions access are not corrected.
+  - it has no effect when no functions access happens (no `hardware_settings`, and the get/set buttons are never pressed).
+
+To turn it on:
+
+```yaml
+climate:
+  - platform: cn105
+    restore_state_after_functions: true
+```
 
 ### Configuration
 
@@ -1392,7 +1445,7 @@ Since ESPHome 2026.4.0, a native `mitsubishi_cn105` component (by [@crnjan](http
 | **Frame parsing**          |                                    Inline in main class, overflow-protected (64-byte buffer)                                    |         Encapsulated `FrameParser` class, template callback-based (32-byte buffer)         |
 | **Type safety**            |                                     `const char*` parallel arrays (legacy SwiCago pattern)                                      |                    `enum class` + `std::optional` + `constexpr` lookup                     |
 | **Temperature encoding**   |                                                 Dual A/B encoding, auto-detect                                                  |                               Dual A/B encoding, auto-detect                               |
-| **Unit test suite**        |                                                    ❌ (community-validated)                                                     |                                 ✅ Full C++ test coverage                                  |
+| **Unit test suite**        |                                       ✅ Unit tests for the protocol, scheduler, bus gate and functions restore logic (`tests/unit`)                                       |                                 ✅ Full C++ test coverage                                  |
 | **ESPHome API stability**  |                                        ⚠️ May require updates on ESPHome major releases                                         |                      ✅ Maintained by core team, no breaking changes                       |
 | **Binary size**            |                                             ~5900 lines C++ (all features included)                                             |                            ~700 lines C++ (minimal feature set)                            |
 | **Codebase maturity**      |                                           2+ years, 600+ issues/PRs, active community                                           |                           Released April 2026, rapidly evolving                            |

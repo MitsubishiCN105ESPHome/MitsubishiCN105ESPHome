@@ -1186,7 +1186,8 @@ void HeatPumpProfile::apply_functions() {
         }
     }
 
-    // Publish the results of all the codes in the Functions sensor
+    // Publish the results of all the codes in the Functions sensor. This replaces any
+    // "Operation pending, please wait." or "Operation failed." text.
     if (hp_.Functions_sensor_ != nullptr) {
         hp_.Functions_sensor_->publish_state(states);
     }

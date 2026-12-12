@@ -11,34 +11,29 @@ void CN105Climate::functionsArrived() {
     }
 }
 
-bool CN105Climate::setFunctions(heatpumpFunctions const& functions) {
+bool CN105Climate::setFunctions() {
     if (!this->profile_->allow_operation(cn105::ProfileFeature::AUXILIARY_CONTROLS)) {
         return false;
     }
 
-    uint8_t packet1[PACKET_LEN] = {};
-    prepareSetPacket(packet1, PACKET_LEN);
-    prepareSetPacket(this->functions_second_packet_, PACKET_LEN);
-    if (!this->profile_->encode_functions(packet1, this->functions_second_packet_, functions)) {
-        return false;
-    }
-
-    packet1[21] = checkSum(packet1, 21);
-    this->functions_second_packet_[21] = checkSum(this->functions_second_packet_, 21);
-
-    // Part 2 is sent from handleHeatpumpAck() once part 1 has been acknowledged.
-    if (!this->bus_gate_.begin(cn105::BusRequestKind::SET_FUNCTIONS_PART1, cn105::BusExpectedResponse::ACK, CUSTOM_MILLIS)) {
-        ESP_LOGW(TAG, "setFunctions not sent: another request is waiting for its reply");
-        // retry on a later pass
-        this->isSetFunctions_ = true;
-        return false;
-    }
-    ESP_LOGD(TAG, "sending a setFunctions packet part 1");
-    if (!writePacket(packet1, PACKET_LEN)) {
-        // Do not blindly rewrite hardware configuration after a reconnect: re-read what the unit
-        // actually holds instead.
-        this->isGetFunctions_ = true;
-        return false;
+    // Sequence, each step sent once the previous one is answered (and claiming the bus in that same call,
+    // so nothing else can write in between):
+    //   1. settings read (0x02): snapshot the power
+    //   2. read the unit's table (0x20 -> 0x22) into the in-memory copy
+    //   3. put ONLY the codes the user changed on top of it, write it (0x1F -> 0x21)
+    //   4. read the table back (0x20 -> 0x22)
+    //   5. power-on write (restores the power)
+    // The packets are encoded at step 3, from the table step 2 just refreshed.
+    // With restore_state_after_functions off nothing is saved or restored: the sequence is steps 2 to 4.
+    this->functions_edits_.begin_write();
+    this->functions_write_in_flight_ = true;   // from here every end of the attempt is counted once
+    this->functions_write_part_failed_ = false;
+    this->functions_write_stage_ = FunctionsWriteStage::READ_BEFORE;
+    this->functions_snapshot_.discard();
+    if (this->functions_snapshot_.enabled()) {
+        this->sendFunctionsSettingsSavePower();
+    } else {
+        this->sendFunctionsReadPart1();
     }
 
     return true;

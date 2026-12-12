@@ -88,12 +88,13 @@ void CN105Climate::loop() {
                 this->checkPendingWantedSettings();
             } else if ((this->wantedRunStates.hasChanged) && (!this->loopCycle.isCycleRunning()) && bus_idle) {
                 this->checkPendingWantedRunStates();
-            } else if ((this->isSetFunctions_) && (!this->loopCycle.isCycleRunning()) && bus_idle) {
+            } else if ((this->isSetFunctions_) && this->functions_write_retry_.may_start() &&
+                       (!this->loopCycle.isCycleRunning()) && bus_idle) {
                 this->isSetFunctions_ = false;
                 if (!this->profile_->allow_operation(cn105::ProfileFeature::AUXILIARY_CONTROLS)) {
                     this->isGetFunctions_ = false;
                 } else {
-                    this->setFunctions(this->functions);
+                    this->setFunctions();
                 }
             } else {
                 if (this->loopCycle.isCycleRunning()) {                         // if we are  running an update cycle
@@ -106,6 +107,8 @@ void CN105Climate::loop() {
 
                         // Invalidate the dead cycle's pending gap timer (after reading `stalled`)
                         this->scheduler_.reset_pending();
+                        // ...and a restore check still in flight must not resume that dead cycle
+                        this->functions_restore_resume_code_ = 0;
 
                         // A timed-out cycle never reaches terminateCycle(), the only other place the remote
                         // temperature is sent. Without this, a unit that keeps missing a request keeps the
@@ -120,15 +123,14 @@ void CN105Climate::loop() {
                     }
                 } else { // we are not running a cycle
                     if (this->loopCycle.hasUpdateIntervalPassed(this->get_update_interval()) && bus_idle) {
-                        if (this->isGetFunctions_) {
+                        // a read waits for a pending write: it would overwrite the values to be written
+                        if (this->isGetFunctions_ && !this->isSetFunctions_) {
                             if (this->profile_->allow_operation(cn105::ProfileFeature::AUXILIARY_CONTROLS)) {
                                 // Reactivate requests 0x20/0x22 and bypass interval timers.
                                 // This must be done before starting a new cycle to prevent a race hazard of
                                 // request 0x22 occurring before request 0x20.
-                                this->scheduler_.enable_request(0x20);
-                                this->scheduler_.timer_bypass(0x20);
-                                this->scheduler_.enable_request(0x22);
-                                this->scheduler_.timer_bypass(0x22);
+                                // Reads given up on stay disabled until the user asks again.
+                                this->functions_reads_.enable(this->scheduler_);
                             }
                             this->isGetFunctions_ = false;
                         }
@@ -212,10 +214,29 @@ void CN105Climate::checkBusTimeout() {
         return;
     }
     switch (*expired_kind) {
+    case cn105::BusRequestKind::FUNCTIONS_SAVE_POWER:
+        // the settings read before a write got no reply: the power could not be saved, nothing was written
+        ESP_LOGW(TAG, "No settings reply before setFunctions: aborted");
+        this->functions_snapshot_.discard();
+        this->failFunctionsWrite();
+        break;
     case cn105::BusRequestKind::SET_FUNCTIONS_PART1:
     case cn105::BusRequestKind::SET_FUNCTIONS_PART2:
-        ESP_LOGW(TAG, "No ack for setFunctions, re-reading settings");
-        this->isGetFunctions_ = true;
+        // step 3 got no ack: the unit may have acted on the packet. Go on to step 4 (read the table back);
+        // it claims the bus in this same call, then the power is restored and the attempt counted as failed.
+        ESP_LOGW(TAG, "No ack for setFunctions part (kind %u)", static_cast<unsigned>(*expired_kind));
+        this->onFunctionsWriteNotAcked();
+        break;
+    case cn105::BusRequestKind::FUNCTIONS_READ_PART1:
+    case cn105::BusRequestKind::FUNCTIONS_READ_PART2:
+        // step 2 or 4 got no reply: abort the sequence. The power still goes back (the access may have
+        // switched the unit off) and the attempt counts as failed.
+        ESP_LOGW(TAG, "No reply to the functions table read of setFunctions: aborted, restoring the power");
+        this->abortFunctionsWrite();
+        break;
+    case cn105::BusRequestKind::FUNCTIONS_RESTORE_POWER:
+        ESP_LOGW(TAG, "No ack for the functions power restore, the unit may be left off");
+        this->finishFunctionsRestore();
         break;
     default:
         ESP_LOGW(TAG, "No heat pump reply to request (kind %u)", static_cast<unsigned>(*expired_kind));

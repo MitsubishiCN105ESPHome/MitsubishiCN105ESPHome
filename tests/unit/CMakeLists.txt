@@ -52,6 +52,10 @@ add_executable(cn105_tests
     test_auto_direction.cpp
     test_sub_mode.cpp
     test_idle_dual_band.cpp
+    test_heat_cool_controller.cpp
+    test_heat_cool_drive.cpp
+    test_heat_cool_remote.cpp
+    test_arduino_macros.cpp
 )
 
 target_link_libraries(cn105_tests
@@ -82,3 +86,15 @@ target_compile_options(cn105_scheduler_tests PRIVATE
 )
 target_link_libraries(cn105_scheduler_tests GTest::gtest_main)
 gtest_discover_tests(cn105_scheduler_tests TEST_PREFIX "Scheduler.")
+
+# Compile the production translation unit with a host stand-in for its adjacent cn105.h.
+# configure_file tracks edits to the original and stages it verbatim in the build tree.
+configure_file("${CN105_SRC_DIR}/heatpump_profile.cpp" heatpump_profile.cpp COPYONLY)
+add_executable(cn105_heatpump_profile_tests
+    "${CMAKE_CURRENT_BINARY_DIR}/heatpump_profile.cpp"
+    "${CN105_SRC_DIR}/heatpump_functions_protocol.cpp"
+    test_heatpump_profile.cpp
+)
+target_include_directories(cn105_heatpump_profile_tests BEFORE PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/profile_mocks")
+target_link_libraries(cn105_heatpump_profile_tests GTest::gtest_main)
+gtest_discover_tests(cn105_heatpump_profile_tests)

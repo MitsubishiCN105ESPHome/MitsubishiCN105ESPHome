@@ -222,6 +222,15 @@ struct wantedHeatpumpSettings : heatpumpSettings {
         hasBeenSent = false;
     }
 
+    // Forget the last user-commanded values, for when HA no longer owns the
+    // heat pump state and re-sending them would override someone else's change.
+    void clearLastUserSettings() {
+        last_user_vane = nullptr;
+        last_user_vane_ms = 0;
+        last_user_temperature = -1.0f;
+        last_user_temperature_ms = 0;
+    }
+
     // Trivial copy — all members are scalars
     wantedHeatpumpSettings& operator=(const wantedHeatpumpSettings& other) = default;
 

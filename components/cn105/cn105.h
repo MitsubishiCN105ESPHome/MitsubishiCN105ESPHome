@@ -599,6 +599,8 @@ namespace esphome {
         void finishFunctionsRestore();
         // A failure in a write sequence: restore the power, and count the failed attempt
         void abortFunctionsWrite();
+        // A failure that a retry cannot change: no more attempts (the caller restores the power)
+        void giveUpFunctionsWrite();
         // Write a settings packet that sets the power and nothing else, right now (not queued)
         void writeFunctionsPowerRestore(const char* power);
         void onFunctionsSavePowerReply();

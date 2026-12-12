@@ -177,8 +177,9 @@ void CN105Climate::set_functions_set_button(FunctionsButton* Button) {
 
         ESP_LOGI(LOG_CYCLE_TAG, "Setting code %i to value %i", this->functions_code_, this->functions_value_);
         if (!this->functions.setValue(this->functions_code_, this->functions_value_)) {
-            // out of range: it could never be written, so do not start a write for it
-            ESP_LOGW(LOG_CYCLE_TAG, "Invalid function code %i or value %i", this->functions_code_, this->functions_value_);
+            // out of range, or a code this unit's table does not hold: it could never be written, so do
+            // not start a write for it
+            ESP_LOGW(LOG_CYCLE_TAG, "Invalid function code %i or value %i (or the unit does not have that code)", this->functions_code_, this->functions_value_);
             if (this->Functions_sensor_ != nullptr) {
                 this->Functions_sensor_->publish_state("Invalid function code or value.");
             }
@@ -316,6 +317,16 @@ void CN105Climate::add_hardware_setting(HardwareSettingSelect* setting) {
         ESP_LOGI(LOG_FUNCTIONS_TAG, "Hardware setting change: Code %d -> %d (%s)", setting->get_code(), int_value, value.c_str());
 
         // Optimistic update done in component
+
+        // A code this unit's table does not hold can never be written. Once the table has been read it
+        // tells: refuse it now rather than run a write that is bound to fail. Before the first read the
+        // write sequence refreshes the table first, and decides then. The select keeps its current state
+        // (control() publishes nothing).
+        if (this->functions.isValid() && !this->functions.setValue(setting->get_code(), int_value)) {
+            ESP_LOGW(LOG_FUNCTIONS_TAG, "Hardware setting code %d -> %d ignored: the unit does not have that code",
+                     setting->get_code(), int_value);
+            return;
+        }
 
         // Update internal structure
         this->functions.setValue(setting->get_code(), int_value);

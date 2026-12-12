@@ -818,3 +818,28 @@ TEST(FunctionsEditsReadBack, NoWriteStartedNothingToCheck) {
     FakeFunctions functions;
     EXPECT_EQ(edits.check_read_back(functions, [](int, int, int) {}), 0u);
 }
+
+// ----------------------------------------------------------------------------
+// FunctionsWriteRetry::give_up(): a failure that a retry cannot change
+// ----------------------------------------------------------------------------
+
+TEST(FunctionsWriteRetryGiveUp, TheWriteDoesNotWaitForARetryAnymore) {
+    esphome::cn105::FunctionsWriteRetry retry;
+    retry.requested();
+    ASSERT_TRUE(retry.failed());        // an ordinary failure: tried again after the next cycle
+    EXPECT_FALSE(retry.may_start());
+    retry.give_up();
+    EXPECT_TRUE(retry.may_start());
+}
+
+TEST(FunctionsWriteRetryGiveUp, TheNextRequestGetsAFullSetOfAttempts) {
+    esphome::cn105::FunctionsWriteRetry retry;
+    retry.requested();
+    ASSERT_TRUE(retry.failed());
+    retry.give_up();
+    retry.requested();
+    for (unsigned i = 1; i < FUNCTIONS_MAX_ATTEMPTS; ++i) {
+        EXPECT_TRUE(retry.failed()) << "attempt " << i << " of " << FUNCTIONS_MAX_ATTEMPTS;
+    }
+    EXPECT_FALSE(retry.failed());       // the last one gives up
+}

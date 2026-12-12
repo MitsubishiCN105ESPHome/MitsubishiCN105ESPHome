@@ -11,10 +11,13 @@
 ///   1. Snapshot the power from a 0x02 reply.                       Fails: abort (nothing was sent to the unit).
 ///   2. Refresh the in-memory table from the unit (0x20 -> 0x22).   Fails: abort.
 ///   3. Apply ONLY the codes the user changed, write it (0x1F -> 0x21).  Fails: go on to step 4.
-///   4. Read the table back (0x20 -> 0x22).                         Fails: abort.
+///      An edit the unit's table cannot take (a code it does not hold) can never succeed: give up at once.
+///   4. Read the table back (0x20 -> 0x22).                         Fails: abort. A value that does not
+///      read back as written is logged as a warning (the write is still a success).
 ///   5. Restore the power (plain power-on write, not verified).     Fails: nothing, never retried.
 /// A failure in steps 1 to 4 counts as one failed attempt: the whole sequence is tried again after the next
-/// poll cycle, FUNCTIONS_MAX_ATTEMPTS times in total. Once a functions packet has been sent, every path out
+/// poll cycle, FUNCTIONS_MAX_ATTEMPTS times in total (a failure that a retry cannot change is given up at
+/// once, see FunctionsWriteRetry::give_up()). Once a functions packet has been sent, every path out
 /// of the sequence (steps 2, 3, 4 failed or not) still goes through step 5, because the access may have
 /// switched the unit off and the retry's step 1 would otherwise save that OFF as the state to restore.
 ///
@@ -203,8 +206,9 @@ public:
         this->edits_.emplace_back(code, value);
     }
     /// Put the edits on top of freshly decoded values. `Functions` needs `bool setValue(int, int)`.
-    /// @return false when `setValue` rejects an edit (code or value out of range): such an edit can never
-    ///         be written, and reporting the write as done would be wrong. Every edit is still tried.
+    /// @return false when `setValue` rejects an edit (code or value out of range, or a code the unit's
+    ///         table does not hold): such an edit can never be written, and reporting the write as done
+    ///         would be wrong. Every edit is still tried.
     template <class Functions>
     bool apply(Functions& functions) const {
         bool all_applied = true;
@@ -275,6 +279,8 @@ public:
         return true;
     }
     void succeeded() { this->requested(); }
+    /// A failure that trying again cannot change: no more attempts, the next write is a new request.
+    void give_up() { this->requested(); }
     void cycle_started() { this->waiting_ = false; }
     bool may_start() const { return !this->waiting_; }
 

@@ -644,10 +644,12 @@ void CN105Climate::onFunctionsReadReply(uint8_t code) {
 void CN105Climate::writeFunctionsTable() {
     this->functions_write_stage_ = FunctionsWriteStage::WRITE;
     if (!this->functions_edits_.apply(this->functions)) {
-        // An edit the table rejects (code or value out of range) can never be written: writing the rest
-        // would report a success that did not happen. Fail the attempt (the power still goes back).
-        ESP_LOGW(LOG_FUNCTIONS_TAG, "setFunctions aborted: a changed code or value is not valid");
-        this->abortFunctionsWrite();
+        // An edit the table rejects (code or value out of range, or a code this unit's table does not
+        // hold) can never be written: writing the rest would report a success that did not happen, and
+        // another attempt would fail the same way. Give up now (the power still goes back).
+        ESP_LOGW(LOG_FUNCTIONS_TAG, "setFunctions aborted: a changed code or value is invalid or not in the unit's table");
+        this->giveUpFunctionsWrite();
+        this->beginFunctionsRestore(0);
         return;
     }
     prepareSetPacket(this->functions_first_packet_, PACKET_LEN);
@@ -731,6 +733,20 @@ void CN105Climate::failFunctionsWrite() {
     this->functions_edits_.clear();     // what the unit really holds is shown by the next publish of the table
     // Shows "Operation failed." until the table is published again: by the next successful write
     // (its step 4) or the next read. Nothing schedules a read for it.
+    this->publishFunctionsFailed();
+}
+
+// A failure that trying again cannot change (an edit for a code the unit's table does not hold): no more
+// attempts. Ends like the last failed attempt does, with "Operation failed.". The caller restores the power.
+void CN105Climate::giveUpFunctionsWrite() {
+    if (!this->functions_write_in_flight_) {
+        return;  // this attempt was already counted
+    }
+    this->endFunctionsWriteAttempt();
+    ESP_LOGE(TAG, "setFunctions given up: trying again would fail the same way");
+    this->functions_write_retry_.give_up();
+    this->isSetFunctions_ = false;
+    this->functions_edits_.clear();
     this->publishFunctionsFailed();
 }
 

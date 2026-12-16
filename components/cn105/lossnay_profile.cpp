@@ -1,8 +1,41 @@
 #include "lossnay_profile.h"
 #include "cn105.h"
 
+#ifdef USE_CONTROLLER_REGISTRY
+#include "esphome/core/controller_registry.h"
+#endif
+
+#include <cmath>
+#include <cstring>
+
 using namespace esphome;
 using namespace esphome::cn105;
+
+namespace {
+
+// The Lossnay sensors publish on change only: the unit is polled every few seconds.
+void publish_sensor(sensor::Sensor* sensor, float value) {
+    if (sensor == nullptr) return;
+    if (sensor->has_state() && (sensor->state == value || (std::isnan(sensor->state) && std::isnan(value)))) return;
+    sensor->publish_state(value);
+}
+
+void publish_text(text_sensor::TextSensor* sensor, const char* value) {
+    if (sensor == nullptr || value == nullptr) return;
+    if (sensor->has_state() && sensor->state == value) return;
+    sensor->publish_state(value);
+}
+
+// Shows a text sensor as unknown, as a NAN reading does for a sensor.
+void clear_text(text_sensor::TextSensor* sensor) {
+    if (sensor == nullptr || !sensor->has_state()) return;
+    sensor->set_has_state(false);
+#ifdef USE_CONTROLLER_REGISTRY
+    ControllerRegistry::notify_text_sensor_update(sensor);
+#endif
+}
+
+}  // namespace
 
 // Lossnay protocol reverse-engineering and captures: @lewinjh, original PR #721.
 bool LossnayProfile::allow_operation(ProfileFeature feature) {
@@ -47,8 +80,34 @@ void LossnayProfile::decode_status() {
 }
 
 bool LossnayProfile::decode_submode() {
-    // data[7] is fixed 0x40; data[8] is actual mode; data[9]/[10] repeat fan.
+    // data[7] is fixed 0x40; data[8] is actual mode; data[9]/[10] are the running fan speeds.
+    this->publish_run_state(cn105_protocol::decode_lossnay_run_state(hp_.data));
     return protocol_.update_actual_action(hp_.data, hp_.currentSettings.power, hp_.mode, hp_.action);
+}
+
+void LossnayProfile::publish_run_state(const cn105_protocol::LossnayRunState& state) {
+    publish_sensor(hp_.supply_fan_speed_sensor_, state.supply_fan);
+    publish_sensor(hp_.exhaust_fan_speed_sensor_, state.exhaust_fan);
+    const bool power_on = hp_.currentSettings.power != nullptr && std::strcmp(hp_.currentSettings.power, "ON") == 0;
+    publish_text(hp_.running_mode_sensor_, cn105_protocol::lossnay_running_mode(power_on, state));
+}
+
+void LossnayProfile::on_room_status(const uint8_t* data) {
+    publish_sensor(hp_.return_air_temperature_sensor_, cn105_protocol::decode_lossnay_air_temperature(data[6]));
+}
+
+void LossnayProfile::on_disconnect() {
+    // The ESP may stay powered while the unit is not (e.g. fed from USB, or the unit's mains
+    // switched off), so show the unit's readings as unknown instead of keeping the last ones.
+    for (auto* sensor : {hp_.supply_fan_speed_sensor_, hp_.exhaust_fan_speed_sensor_,
+                         hp_.return_air_temperature_sensor_, hp_.outside_air_temperature_sensor_}) {
+        publish_sensor(sensor, NAN);
+    }
+    clear_text(hp_.running_mode_sensor_);
+    clear_text(hp_.error_code_sensor_);
+    // Status sensors publish only when the status changes: forget it so the first reply
+    // after reconnecting publishes again.
+    hp_.currentStatus = heatpumpStatus{};
 }
 
 bool LossnayProfile::decode_functions(uint8_t code, const uint8_t* data, size_t length) {

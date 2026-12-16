@@ -149,6 +149,13 @@ TEST(ProtocolEncodeRemoteTemp, Exact_21_0C) {
     EXPECT_EQ(enc_b, 0xAA);  // 42 + 128
 }
 
+TEST(ProtocolEncodeRemoteTemp, LegacyOffset16_ChangesOnlyLegacyByte) {
+    uint8_t enc_a, enc_b;
+    encode_remote_temperature(21.0f, enc_a, enc_b, 16);
+    EXPECT_EQ(enc_a, 0x1A);  // 42 - 16
+    EXPECT_EQ(enc_b, 0xAA);  // 42 + 128, unchanged
+}
+
 TEST(ProtocolEncodeRemoteTemp, Low_10_0C) {
     uint8_t enc_a, enc_b;
     encode_remote_temperature(10.0f, enc_a, enc_b);

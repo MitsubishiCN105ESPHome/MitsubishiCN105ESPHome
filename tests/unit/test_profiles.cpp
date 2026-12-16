@@ -157,6 +157,17 @@ TEST(HeatPumpProfile, RemoteTemperatureEncodingAndInternalSensorFallback) {
     EXPECT_EQ(internal[8], 0x80);
 }
 
+TEST(HeatPumpProfile, RemoteTemperatureLegacyOffsetOnlyAffectsLegacyByte) {
+    uint8_t def[22]{}, o16[22]{}, internal[22]{};
+    HeatPumpProtocol::encode_remote_temperature(def, 21.5);
+    HeatPumpProtocol::encode_remote_temperature(o16, 21.5, 16);
+    HeatPumpProtocol::encode_remote_temperature(internal, 0, 16);
+    EXPECT_EQ(def[7], 26);   // 43 - 17, default
+    EXPECT_EQ(o16[7], 27);   // 43 - 16
+    EXPECT_EQ(o16[8], def[8]);
+    EXPECT_EQ(internal[8], 0x80);  // no remote sensor: the offset does not apply
+}
+
 TEST(HeatPumpProfile, RemoteTemperatureRoundTripsThroughRoomStatus) {
     using esphome::cn105::CommonProtocol;
     for (float t = 10.0f; t <= 31.5f; t += 0.5f) {

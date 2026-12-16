@@ -64,15 +64,17 @@ inline uint8_t encode_temperature_b(float temperature) {
 }
 
 /// Encode a remote temperature into the two-byte format used by SET remote temp packets.
-/// Byte 1 (encoding A legacy): round(temp * 2) - 17
+/// Byte 1 (encoding A legacy): round(temp * 2) - legacy_offset (17 by default; some units need 16)
 /// Byte 2 (encoding B):        round(temp * 2) + 128
 ///
 /// @param temperature  Remote temperature in °C.
 /// @param[out] enc_a   Output: encoding A byte for the remote temp packet.
 /// @param[out] enc_b   Output: encoding B byte for the remote temp packet.
-inline void encode_remote_temperature(float temperature, uint8_t& enc_a, uint8_t& enc_b) {
+/// @param legacy_offset Value subtracted from round(temp * 2) in the legacy byte (default 17).
+inline void encode_remote_temperature(float temperature, uint8_t& enc_a, uint8_t& enc_b,
+                                      int legacy_offset = 17) {
     float rounded = std::round(temperature * 2.0f);
-    enc_a = static_cast<uint8_t>(rounded - 17);
+    enc_a = static_cast<uint8_t>(rounded - static_cast<float>(legacy_offset));
     enc_b = static_cast<uint8_t>(rounded + 128);
 }
 

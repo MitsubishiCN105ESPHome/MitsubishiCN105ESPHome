@@ -177,6 +177,7 @@ CN105Climate = cg.global_ns.class_(
     "CN105Climate", climate.Climate, cg.Component, uart.UARTDevice
 )
 CONF_REMOTE_TEMP_TIMEOUT = "remote_temperature_timeout"
+CONF_REMOTE_TEMP_LEGACY_OFFSET = "remote_temperature_legacy_offset"
 CONF_REMOTE_TEMP_KEEPALIVE_INTERVAL = "remote_temperature_keepalive_interval"
 CONF_DEBOUNCE_DELAY = "debounce_delay"
 CONF_CONNECTION_BOOTSTRAP_DELAY = "connection_bootstrap_delay"
@@ -551,6 +552,11 @@ CONFIG_SCHEMA = (
             cv.Optional(CONF_REMOTE_TEMP_TIMEOUT, default="never"): cv.All(
                 cv.update_interval
             ),
+            # Legacy byte of the remote temperature packet: round(2*T) - offset.
+            # 17 matches release 2026.11.0; some units (e.g. PEAD-RP100JA) need 16.
+            cv.Optional(CONF_REMOTE_TEMP_LEGACY_OFFSET, default=17): cv.one_of(
+                16, 17, int=True
+            ),
             # Keep-alive interval for remote temperature (like Kumo does every ~20s)
             # Set to 0s to disable keep-alive
             cv.Optional(CONF_REMOTE_TEMP_KEEPALIVE_INTERVAL, default="20s"): cv.All(
@@ -710,6 +716,7 @@ def to_code(config):
                 )
 
     cg.add(var.set_remote_temp_timeout(config[CONF_REMOTE_TEMP_TIMEOUT]))
+    cg.add(var.set_remote_temp_legacy_offset(config[CONF_REMOTE_TEMP_LEGACY_OFFSET]))
     cg.add(var.set_debounce_delay(config[CONF_DEBOUNCE_DELAY]))
     cg.add(
         var.set_remote_temp_keepalive_interval(

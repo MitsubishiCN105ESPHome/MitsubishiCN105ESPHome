@@ -242,6 +242,8 @@ The `remote_temperature_timeout` setting allows the unit to revert back to the i
 
 `remote_temperature_keepalive_interval` configures the automatic keep-alive that periodically re-sends the external temperature to the heat pump (similar to Kumo Cloud behavior). Default is `20s`. Set to `0s` to disable. See [Methods for updating external temperature](#methods-for-updating-external-temperature) for details.
 
+`remote_temperature_legacy_offset` sets how the legacy byte of the remote temperature packet is computed: `round(2·T) − offset`. The default is `17`, the behavior since `2026.11.0`. Some units, such as the ducted PEAD-RP100JA, read the remote temperature 0.5 °C low with `17` and exactly with `16`. The modern byte (`round(2·T) + 128`) does not change. (See https://github.com/MitsubishiCN105ESPHome/MitsubishiCN105ESPHome/issues/810)
+
 `debounce_delay` adds a small delay to the command processing to account for some HomeAssistant buttons that may send repeat commands too quickly. A shorter value creates a more responsive UI, a longer value protects against repeat commands. (See https://github.com/MitsubishiCN105ESPHome/MitsubishiCN105ESPHome/issues/21)
 
 `connection_bootstrap_delay` delays the initial CN105 UART connection sequence (UART init + CONNECT handshake) **after boot**, to ensure the OTA log stream has time to attach. This is useful when troubleshooting cold-boot issues remotely: without a delay, the very first connection logs can be missed because the log client connects a few seconds after reboot. While this delay is active, the component will **not start communication cycles** until the heatpump replies with the connection success packet.
@@ -848,6 +850,7 @@ This component includes a **built-in keep-alive mechanism** (similar to how Mits
 | --------------------------------------- | ------- | ------------------------------------------------------------------------------------------- |
 | `remote_temperature_timeout`            | `never` | Time without updates before falling back to internal sensor. Recommended: `5min` to `30min` |
 | `remote_temperature_keepalive_interval` | `20s`   | Interval for automatic re-sending of temperature to the heat pump. Set to `0s` to disable   |
+| `remote_temperature_legacy_offset`      | `17`    | Offset of the legacy remote temperature byte (`round(2·T) − offset`): `16` or `17`          |
 
 **Example configuration:**
 

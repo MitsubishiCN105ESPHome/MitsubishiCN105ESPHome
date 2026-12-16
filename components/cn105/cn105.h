@@ -238,6 +238,7 @@ namespace esphome {
         float getDeadbandAdjustedTemperature(float remoteTemperature);
 
         void set_remote_temp_timeout(uint32_t timeout);
+        void set_remote_temp_legacy_offset(int offset) { this->remote_temp_legacy_offset_ = offset; }
 
         // Configure the interval for remote temperature keep-alive (in milliseconds)
         // Set to 0 to disable keep-alive
@@ -465,6 +466,7 @@ namespace esphome {
 
 
         uint32_t remote_temp_timeout_;
+        int remote_temp_legacy_offset_ = 17;  // legacy remote temperature byte: round(2*T) - offset
         uint32_t remote_temp_keepalive_interval_ms_ = DEFAULT_REMOTE_TEMP_KEEPALIVE_INTERVAL_MS;
         bool remote_temp_keepalive_active_ = false;
         uint32_t last_remote_temp_send_ms_ = 0;      // Timestamp of last remote temp packet sent

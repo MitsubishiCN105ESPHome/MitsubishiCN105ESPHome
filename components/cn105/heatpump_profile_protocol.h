@@ -206,11 +206,11 @@ struct HeatPumpProtocol {
             }
         }
     }
-    static void encode_remote_temperature(uint8_t* packet, float temperature) {
+    static void encode_remote_temperature(uint8_t* packet, float temperature, int legacy_offset = 17) {
         packet[5] = 0x07;
         if (temperature > 0) {
             packet[6] = 0x01;
-            cn105_protocol::encode_remote_temperature(temperature, packet[7], packet[8]);
+            cn105_protocol::encode_remote_temperature(temperature, packet[7], packet[8], legacy_offset);
         } else packet[8] = 0x80;
     }
     static climate::ClimateMode resolve_mode(const char* power, const char* reported,

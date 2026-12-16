@@ -1075,7 +1075,8 @@ void HeatPumpProfile::sanitize_setpoints() {
 }
 
 void HeatPumpProfile::encode_remote_temperature(uint8_t* packet) {
-    HeatPumpProtocol::encode_remote_temperature(packet, hp_.remoteTemperature_);
+    HeatPumpProtocol::encode_remote_temperature(packet, hp_.remoteTemperature_,
+                                                hp_.remote_temp_legacy_offset_);
 }
 
 void HeatPumpProfile::encode_run_states(uint8_t* packet) {

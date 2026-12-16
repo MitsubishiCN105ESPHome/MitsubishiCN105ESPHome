@@ -111,6 +111,7 @@ CONF_SUPPORTS = "supports"
 CONF_SUPPORTS_HORIZONTAL_VANE_MODE = "horizontal_vane_mode"
 CONF_HORIZONTAL_VANES = "horizontal_vanes"
 CONF_VANE_TYPE = "vane_type"
+CONF_FAN_SPEEDS = "fan_speeds"
 
 VANE_TYPES = {
     "standard": 0,
@@ -162,6 +163,8 @@ CONF_RESTORE_SETPOINTS = "restore_setpoints"
 
 DEFAULT_CLIMATE_MODES = ["AUTO", "COOL", "HEAT", "DRY", "FAN_ONLY", "HEAT_COOL"]
 DEFAULT_FAN_MODES = ["AUTO", "MIDDLE", "QUIET", "LOW", "MEDIUM", "HIGH"]
+# Units with three manual speeds (supports.fan_speeds: 3), such as those driven by an MHK2
+THREE_SPEED_FAN_MODES = ["AUTO", "LOW", "MEDIUM", "HIGH"]
 DEFAULT_SWING_MODES = ["OFF", "VERTICAL", "HORIZONTAL", "BOTH"]
 
 FAHRENHEIT_MODES = {
@@ -178,6 +181,7 @@ CN105Climate = cg.global_ns.class_(
     "CN105Climate", climate.Climate, cg.Component, uart.UARTDevice
 )
 CONF_REMOTE_TEMP_TIMEOUT = "remote_temperature_timeout"
+CONF_REMOTE_TEMP_LEGACY_OFFSET = "remote_temperature_legacy_offset"
 CONF_REMOTE_TEMP_KEEPALIVE_INTERVAL = "remote_temperature_keepalive_interval"
 CONF_DEBOUNCE_DELAY = "debounce_delay"
 CONF_CONNECTION_BOOTSTRAP_DELAY = "connection_bootstrap_delay"
@@ -504,6 +508,9 @@ def validate_lossnay_config(config):
     if supports.get(CONF_VANE_TYPE, "standard") != "standard":
         raise cv.Invalid("lossnay does not support vane types")
 
+    if supports.get(CONF_FAN_SPEEDS, 4) != 4:
+        raise cv.Invalid("lossnay does not support fan_speeds")
+
     return config
 
 CONFIG_SCHEMA = (
@@ -551,6 +558,11 @@ CONFIG_SCHEMA = (
             cv.Optional(CONF_REMOTE_TEMP_SOURCE): REMOTE_TEMP_SOURCE_SCHEMA,
             cv.Optional(CONF_REMOTE_TEMP_TIMEOUT, default="never"): cv.All(
                 cv.update_interval
+            ),
+            # Legacy byte of the remote temperature packet: round(2*T) - offset.
+            # 17 matches release 2026.11.0; some units (e.g. PEAD-RP100JA) need 16.
+            cv.Optional(CONF_REMOTE_TEMP_LEGACY_OFFSET, default=17): cv.one_of(
+                16, 17, int=True
             ),
             # Keep-alive interval for remote temperature (like Kumo does every ~20s)
             # Set to 0s to disable keep-alive
@@ -602,6 +614,9 @@ CONFIG_SCHEMA = (
                     cv.Optional(CONF_VANE_TYPE, default="standard"): cv.enum(
                         VANE_TYPES, lower=True
                     ),
+                    cv.Optional(CONF_FAN_SPEEDS, default=4): cv.int_range(
+                        min=3, max=4
+                    ),
                 }
             ),
         }
@@ -609,7 +624,16 @@ CONFIG_SCHEMA = (
     .extend(cv.COMPONENT_SCHEMA)
 )
 
-CONFIG_SCHEMA = cv.All(CONFIG_SCHEMA, validate_lossnay_config)
+def validate_fan_speeds(config):
+    supports = config.get(CONF_SUPPORTS, {})
+    if supports.get(CONF_FAN_SPEEDS, 4) == 3 and "MIDDLE" in supports.get(CONF_FAN_MODE, []):
+        raise cv.Invalid(
+            "fan_speeds: 3 sends HIGH as the unit's top speed; remove MIDDLE from fan_mode"
+        )
+    return config
+
+
+CONFIG_SCHEMA = cv.All(CONFIG_SCHEMA, validate_lossnay_config, validate_fan_speeds)
 
 
 @coroutine
@@ -691,10 +715,15 @@ def to_code(config):
         # ESPHome's default behavior for modes like COOL/HEAT is to enable single-point target temperature.
         # We don't need to explicitly force single-point or clear the dual flag (it's off by default).
 
-        for fan_mode_str in supports.get(
-            CONF_FAN_MODE,
-            LOSSNAY_FAN_MODES if config[CONF_LOSSNAY] else DEFAULT_FAN_MODES,
-        ):
+        fan_speeds = supports.get(CONF_FAN_SPEEDS, 4)
+        cg.add(var.set_fan_speeds(fan_speeds))
+        if config[CONF_LOSSNAY]:
+            default_fan_modes = LOSSNAY_FAN_MODES
+        elif fan_speeds == 3:
+            default_fan_modes = THREE_SPEED_FAN_MODES
+        else:
+            default_fan_modes = DEFAULT_FAN_MODES
+        for fan_mode_str in supports.get(CONF_FAN_MODE, default_fan_modes):
             if fan_mode_str in climate.CLIMATE_FAN_MODES:
                 cg.add(
                     traits.add_supported_fan_mode(
@@ -713,6 +742,7 @@ def to_code(config):
                 )
 
     cg.add(var.set_remote_temp_timeout(config[CONF_REMOTE_TEMP_TIMEOUT]))
+    cg.add(var.set_remote_temp_legacy_offset(config[CONF_REMOTE_TEMP_LEGACY_OFFSET]))
     cg.add(var.set_debounce_delay(config[CONF_DEBOUNCE_DELAY]))
     cg.add(
         var.set_remote_temp_keepalive_interval(

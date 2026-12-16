@@ -36,7 +36,7 @@ This project maintains all functionalities of the original [geoffdavis](https://
 - Wireless Mitsubishi Comfort HVAC equipment control via ESP8266 or ESP32, using the [ESPHome](https://esphome.io) framework.
 - Instant feedback of command changes via RF Remote to HomeAssistant or MQTT.
 - Direct control independent of the remote.
-- A slightly modified version of the [SwiCago/HeatPump](https://github.com/SwiCago/HeatPump) Arduino library for direct communication via the internal `CN105` connector.
+- A reimplementation of the CN105 protocol (originally reverse-engineered by [SwiCago](https://github.com/SwiCago/HeatPump)) in native ESPHome component classes for direct communication via the internal `CN105` connector.
 - Full mode and vane orientation support (added as an extra component within the Core Climate Component).
 - Thermostat in HomeAssistant with compressor frequency monitoring (an extra component within the Core Climate Component).
 
@@ -241,6 +241,8 @@ This example adds support for configuring the temperature steps, adding an icon,
 The `remote_temperature_timeout` setting allows the unit to revert back to the internal temperature measurement if it does not receive an update in the specified time range (highly recommended if using remote temperature updates).
 
 `remote_temperature_keepalive_interval` configures the automatic keep-alive that periodically re-sends the external temperature to the heat pump (similar to Kumo Cloud behavior). Default is `20s`. Set to `0s` to disable. See [Methods for updating external temperature](#methods-for-updating-external-temperature) for details.
+
+`remote_temperature_legacy_offset` sets how the legacy byte of the remote temperature packet is computed: `round(2·T) − offset`. The default is `17`, the behavior since `2026.11.0`. Some units, such as the ducted PEAD-RP100JA, read the remote temperature 0.5 °C low with `17` and exactly with `16`. The modern byte (`round(2·T) + 128`) does not change. (See https://github.com/MitsubishiCN105ESPHome/MitsubishiCN105ESPHome/issues/810)
 
 `debounce_delay` adds a small delay to the command processing to account for some HomeAssistant buttons that may send repeat commands too quickly. A shorter value creates a more responsive UI, a longer value protects against repeat commands. (See https://github.com/MitsubishiCN105ESPHome/MitsubishiCN105ESPHome/issues/21)
 
@@ -852,6 +854,7 @@ This component includes a **built-in keep-alive mechanism** (similar to how Mits
 | --------------------------------------- | ------- | ------------------------------------------------------------------------------------------- |
 | `remote_temperature_timeout`            | `never` | Time without updates before falling back to internal sensor. Recommended: `5min` to `30min` |
 | `remote_temperature_keepalive_interval` | `20s`   | Interval for automatic re-sending of temperature to the heat pump. Set to `0s` to disable   |
+| `remote_temperature_legacy_offset`      | `17`    | Offset of the legacy remote temperature byte (`round(2·T) − offset`): `16` or `17`          |
 
 **Example configuration:**
 
@@ -1397,6 +1400,29 @@ Some units (e.g. MSZ-LN, MSZ-FH, MSZ-EF) have separate left and right vertical v
 
 `vane_type: split_vertical` is accepted for now, but it has no effect and ESPHome prints a warning when it is used. If you have a dual vertical vane unit and want to help, turn on [raw packet logging](#raw-packet-logging), move each vane with the remote, and share the logs in [Issue #505](https://github.com/MitsubishiCN105ESPHome/MitsubishiCN105ESPHome/issues/505).
 
+### Three-Speed Fan Units
+
+The component assumes four manual fan speeds (`1`–`4`), reported as `low`, `medium`, `middle` and `high`. Some units, for example ducted units driven by an MHK2 wall control, have only three speeds plus Auto: the MHK2's 1, 2 and 3 bars send `1`, `2` and `3`, so its top speed shows as `middle`, and `high` (`4`) runs the same stage as `3` (see [Issue #262](https://github.com/echavet/MitsubishiCN105ESPHome/issues/262)).
+
+Set `fan_speeds: 3` in the `supports` block for these units:
+
+| `fan_speeds`  | `high` sends | Unit `3` reports as | Unit `4` reports as | Default `fan_mode` list               |
+| ------------- | ------------ | ------------------- | ------------------- | ------------------------------------- |
+| `4` (default) | `4`          | `middle`            | `high`              | AUTO, MIDDLE, QUIET, LOW, MEDIUM, HIGH |
+| `3`           | `3`          | `high`              | `high`              | AUTO, LOW, MEDIUM, HIGH               |
+
+```yaml
+climate:
+  - platform: cn105
+    name: "My Heat Pump"
+    # ... your existing config ...
+    supports:
+      fan_speeds: 3 # ← low/medium/high match the remote's 1/2/3; no middle
+      # fan_mode: [AUTO, QUIET, LOW, MEDIUM, HIGH] # optional, to add QUIET
+```
+
+With `fan_speeds: 3`, `MIDDLE` cannot be listed in `fan_mode`. Lossnay units do not support this option.
+
 ## Comparison with ESPHome Native `mitsubishi_cn105`
 
 Since ESPHome 2026.4.0, a native `mitsubishi_cn105` component (by [@crnjan](https://github.com/crnjan)) is available directly in the ESPHome core. Both projects implement the same CN105 serial protocol originally reverse-engineered by [SwiCago](https://github.com/SwiCago/HeatPump). This section helps you decide which one fits your needs.
@@ -1493,6 +1519,10 @@ Refer to these for further understanding:
 - [ESPHome's Climate Component Source](https://github.com/esphome/esphome/tree/master/esphome/components/climate)
 
 ---
+
+## Development
+
+This project is maintained with help from [Grok Build](https://grok.com/) (formerly Cursor) coding agents.
 
 ## Disclaimer
 

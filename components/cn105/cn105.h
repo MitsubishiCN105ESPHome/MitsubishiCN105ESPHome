@@ -108,6 +108,8 @@ namespace esphome {
             }
         }
         void set_vane_type(VaneType type) { this->vane_type_ = type; }
+        // Number of manual fan speeds (supports.fan_speeds): 4 (default) or 3.
+        void set_fan_speeds(int fan_speeds) { this->fan_speeds_ = fan_speeds; }
 
         void set_functions_sensor(esphome::text_sensor::TextSensor* Functions_sensor);
         void set_functions_get_button(FunctionsButton* Button);
@@ -241,6 +243,7 @@ namespace esphome {
         float getDeadbandAdjustedTemperature(float remoteTemperature);
 
         void set_remote_temp_timeout(uint32_t timeout);
+        void set_remote_temp_legacy_offset(int offset) { this->remote_temp_legacy_offset_ = offset; }
 
         // Configure the interval for remote temperature keep-alive (in milliseconds)
         // Set to 0 to disable keep-alive
@@ -470,6 +473,7 @@ namespace esphome {
 
 
         uint32_t remote_temp_timeout_;
+        int remote_temp_legacy_offset_ = 17;  // legacy remote temperature byte: round(2*T) - offset
         uint32_t remote_temp_keepalive_interval_ms_ = DEFAULT_REMOTE_TEMP_KEEPALIVE_INTERVAL_MS;
         bool remote_temp_keepalive_active_ = false;
         uint32_t last_remote_temp_send_ms_ = 0;      // Timestamp of last remote temp packet sent
@@ -520,6 +524,7 @@ namespace esphome {
         bool supports_dual_setpoint_ = false;
         int horizontal_vanes_{ 1 }; // Kept for legacy logging if needed, or can be removed if unused.
         VaneType vane_type_{ VaneType::STANDARD };
+        int fan_speeds_{ 4 };
 
         // --- HEAT_COOL setpoint persistence (opt-in via supports.restore_setpoints) ---
         // The dual-setpoint band is synthetic (the heat pump only stores a single setpoint),

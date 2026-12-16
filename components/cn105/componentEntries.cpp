@@ -88,6 +88,8 @@ void CN105Climate::loop() {
                 this->checkPendingWantedSettings();
             } else if ((this->wantedRunStates.hasChanged) && (!this->loopCycle.isCycleRunning()) && bus_idle) {
                 this->checkPendingWantedRunStates();
+            } else if ((this->wantedLeftVane.hasChanged) && (!this->loopCycle.isCycleRunning()) && bus_idle) {
+                this->checkPendingWantedLeftVane();
             } else if ((this->isSetFunctions_) && (!this->loopCycle.isCycleRunning()) && bus_idle) {
                 this->isSetFunctions_ = false;
                 if (!this->profile_->allow_operation(cn105::ProfileFeature::AUXILIARY_CONTROLS)) {

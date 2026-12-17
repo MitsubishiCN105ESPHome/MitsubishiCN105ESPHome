@@ -181,6 +181,53 @@ TEST(ProtocolEncodeRemoteTemp, RoundTrip_AllHalfSteps_BothEncodingsAgree) {
     }
 }
 
+// A sensor value reaches the cast at run time. With a constant argument the compiler folds
+// the out-of-range cast itself and the test would not see what the device sends.
+static float at_runtime(float t) {
+    volatile float v = t;
+    return v;
+}
+
+TEST(ProtocolEncodeRemoteTemp, Max_63_5C_Unchanged) {
+    uint8_t enc_a, enc_b;
+    encode_remote_temperature(at_runtime(63.5f), enc_a, enc_b);
+    EXPECT_EQ(enc_a, 110);   // 127 - 17
+    EXPECT_EQ(enc_b, 0xFF);  // 127 + 128, highest Encoding B value
+}
+
+TEST(ProtocolEncodeRemoteTemp, Above_63_5C_ClampsEncodingB) {
+    // 128 + 128 = 256 does not fit in a byte. It used to wrap: 64 °C sent 0, 70 °C sent 12 (-58 °C).
+    uint8_t enc_a, enc_b;
+    encode_remote_temperature(at_runtime(64.0f), enc_a, enc_b);
+    EXPECT_EQ(enc_a, 111);   // 128 - 17, still in range
+    EXPECT_EQ(enc_b, 0xFF);
+    encode_remote_temperature(at_runtime(70.0f), enc_a, enc_b);
+    EXPECT_EQ(enc_a, 123);   // 140 - 17, still in range
+    EXPECT_EQ(enc_b, 0xFF);
+}
+
+TEST(ProtocolEncodeRemoteTemp, Min_8_5C_LegacyByteZero) {
+    uint8_t enc_a, enc_b;
+    encode_remote_temperature(at_runtime(8.5f), enc_a, enc_b);
+    EXPECT_EQ(enc_a, 0x00);  // 17 - 17, lowest legacy value
+    EXPECT_EQ(enc_b, 0x91);  // 17 + 128
+}
+
+TEST(ProtocolEncodeRemoteTemp, Below_8_5C_ClampsLegacyByteOnly) {
+    // 16 - 17 = -1 does not fit in a byte; on x86 it wrapped to 255 (ESP32 and ESP32-C3 sent 0).
+    // Encoding B still holds the value.
+    uint8_t enc_a, enc_b;
+    encode_remote_temperature(at_runtime(8.0f), enc_a, enc_b);
+    EXPECT_EQ(enc_a, 0x00);
+    EXPECT_EQ(enc_b, 0x90);  // 16 + 128, unchanged
+    encode_remote_temperature(at_runtime(5.0f), enc_a, enc_b);
+    EXPECT_EQ(enc_a, 0x00);
+    EXPECT_EQ(enc_b, 0x8A);  // 10 + 128, unchanged
+    encode_remote_temperature(at_runtime(7.5f), enc_a, enc_b, 16);
+    EXPECT_EQ(enc_a, 0x00);  // 15 - 16 with the legacy offset 16
+    EXPECT_EQ(enc_b, 0x8F);  // 15 + 128, unchanged
+}
+
 // ════════════════════════════════════════════════════════════════
 // lookup_value() — production function
 // ════════════════════════════════════════════════════════════════

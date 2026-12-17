@@ -74,8 +74,11 @@ inline uint8_t encode_temperature_b(float temperature) {
 inline void encode_remote_temperature(float temperature, uint8_t& enc_a, uint8_t& enc_b,
                                       int legacy_offset = 17) {
     float rounded = std::round(temperature * 2.0f);
-    enc_a = static_cast<uint8_t>(rounded - static_cast<float>(legacy_offset));
-    enc_b = static_cast<uint8_t>(rounded + 128);
+    // Clamp each byte to 0..255 before the cast: a float outside that range cast to uint8_t is
+    // undefined (70°C sent 12 = -58°C in encoding B). The legacy byte bottoms out at
+    // legacy_offset / 2 (8.5°C), encoding B tops out at 63.5°C; the other byte keeps its value.
+    enc_a = static_cast<uint8_t>(std::clamp(rounded - static_cast<float>(legacy_offset), 0.0f, 255.0f));
+    enc_b = static_cast<uint8_t>(std::clamp(rounded + 128, 0.0f, 255.0f));
 }
 
 /// Decode an MSZ-A24NA setpoint byte (data[5]) into °C.

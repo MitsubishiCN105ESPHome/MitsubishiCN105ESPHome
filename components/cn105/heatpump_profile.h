@@ -22,7 +22,7 @@ class HeatPumpProfile final : public Cn105ProtocolProfile {
     void decode_hvac_options() override;
     bool decode_functions(uint8_t code, const uint8_t* data, size_t length) override;
     void encode_control(uint8_t* packet) override;
-    void encode_remote_temperature(uint8_t* packet) override;
+    void encode_remote_temperature(uint8_t* packet, float temperature) override;
     void encode_run_states(uint8_t* packet) override;
     bool encode_functions(uint8_t* first, uint8_t* second, const heatpumpFunctions& functions) override;
     void apply_functions() override;

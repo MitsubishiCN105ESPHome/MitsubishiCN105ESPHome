@@ -344,8 +344,8 @@ void CN105Climate::createInfoPacket(uint8_t* packet, uint8_t code) {
 }
 
 
-void CN105Climate::sendRemoteTemperaturePacket() {
-    if (!this->profile_->allow_operation(cn105::ProfileFeature::REMOTE_TEMPERATURE)) return;
+bool CN105Climate::sendRemoteTemperaturePacket(float temperature) {
+    if (!this->profile_->allow_operation(cn105::ProfileFeature::REMOTE_TEMPERATURE)) return false;
 
     // Build and send the remote temperature packet (0x07) without affecting watchdog/keep-alive timers
 
@@ -356,7 +356,7 @@ void CN105Climate::sendRemoteTemperaturePacket() {
         ? std::max(this->remote_temp_keepalive_interval_ms_ / 2, (uint32_t)5000)
         : 5000;  // Default 5s if keep-alive disabled
 
-    bool temp_changed = (this->remoteTemperature_ != this->last_remote_temp_sent_);
+    bool temp_changed = (temperature != this->last_remote_temp_sent_);
     uint32_t elapsed = now - this->last_remote_temp_send_ms_;
 
     if (!temp_changed && elapsed < min_interval) {
@@ -375,18 +375,18 @@ void CN105Climate::sendRemoteTemperaturePacket() {
                 "If you have a manual heartbeat/interval in YAML, consider removing it - "
                 "the built-in keep-alive (every %lu ms) handles this automatically. "
                 "See 'remote_temperature_keepalive_interval' option in documentation.",
-                this->remoteTemperature_, (unsigned long)this->remote_temp_keepalive_interval_ms_);
+                temperature, (unsigned long)this->remote_temp_keepalive_interval_ms_);
         }
 
         ESP_LOGD(LOG_REMOTE_TEMP, "Debounce: skipping remote temp send (same value %.1f, %lu ms since last send, min interval %lu ms, skip #%d)",
-            this->remoteTemperature_, (unsigned long)elapsed, (unsigned long)min_interval, this->remote_temp_debounce_skip_count_);
-        return;
+            temperature, (unsigned long)elapsed, (unsigned long)min_interval, this->remote_temp_debounce_skip_count_);
+        return false;
     }
 
     if (!this->bus_gate_.begin(cn105::BusRequestKind::SET_REMOTE_TEMPERATURE, cn105::BusExpectedResponse::ACK, now)) {
         ESP_LOGW(LOG_REMOTE_TEMP, "Not sending remote temperature: another request is waiting for its reply");
         shouldSendExternalTemperature_ = true;
-        return;
+        return false;
     }
 
     // Reset debounce skip counter on successful send
@@ -396,22 +396,23 @@ void CN105Climate::sendRemoteTemperaturePacket() {
 
     prepareSetPacket(packet, PACKET_LEN);
 
-    this->profile_->encode_remote_temperature(packet);
+    this->profile_->encode_remote_temperature(packet, temperature);
     // add the checksum
     uint8_t chkSum = checkSum(packet, 21);
     packet[21] = chkSum;
 
     ESP_LOGD(LOG_REMOTE_TEMP, "Sending remote temperature packet... -> %.1f%s",
-        this->remoteTemperature_, temp_changed ? " (changed)" : " (keep-alive)");
+        temperature, temp_changed ? " (changed)" : " (keep-alive)");
     if (!writePacket(packet, PACKET_LEN)) {
         ESP_LOGW(LOG_REMOTE_TEMP, "Not sending remote temperature, keeping them queued");
-        shouldSendExternalTemperature_ = true;
-        return;
+        this->shouldSendExternalTemperature_ = true;
+        return false;
     }
 
     // Update debounce tracking
     this->last_remote_temp_send_ms_ = now;
-    this->last_remote_temp_sent_ = this->remoteTemperature_;
+    this->last_remote_temp_sent_ = temperature;
+    return true;
 }
 
 void CN105Climate::sendRemoteTemperature() {
@@ -422,7 +423,7 @@ void CN105Climate::sendRemoteTemperature() {
     this->shouldSendExternalTemperature_ = false;
 
     // Send the packet
-    this->sendRemoteTemperaturePacket();
+    this->sendRemoteTemperaturePacket(this->remoteTemperature_);
 }
 
 void CN105Climate::sendWantedRunStates() {

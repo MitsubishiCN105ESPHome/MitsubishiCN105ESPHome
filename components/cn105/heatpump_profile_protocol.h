@@ -243,6 +243,16 @@ struct HeatPumpProtocol {
             cn105_protocol::encode_remote_temperature(temperature, packet[7], packet[8], legacy_offset);
         } else packet[8] = 0x80;
     }
+    /// The one decoder for a 0x07 remote temperature SET, inverse of encode_remote_temperature().
+    /// `packet` is the full frame (type byte at packet[5]); a frame's payload starts at packet + 5.
+    /// Returns 0 when the enable flag (packet[6] & 0x01) is clear: "use the internal sensor".
+    static float decode_remote_temperature(const uint8_t* packet) {
+        if (!(packet[6] & 0x01)) return 0;
+        if (packet[8] != 0) {
+            return static_cast<float>(packet[8] - 128) / 2.0f;
+        }
+        return static_cast<float>(packet[7] + 17) / 2.0f;
+    }
     static climate::ClimateMode resolve_mode(const char* power, const char* reported,
                                              climate::ClimateMode mode, bool supports_dual) {
         if (power == nullptr) return mode;

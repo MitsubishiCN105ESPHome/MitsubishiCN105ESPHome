@@ -249,10 +249,16 @@ void CN105Climate::set_remote_temperature(float setting) {
     setting = cn105::HeatPumpProtocol::normalize_remote_temperature(setting, this->fahrenheitSupport_);
     this->remoteTemperature_ = setting;
     this->shouldSendExternalTemperature_ = true;
-    ESP_LOGD(LOG_REMOTE_TEMP, "setting remote temperature to %f", this->remoteTemperature_);
-    this->pingExternalTemperature();
-    if (setting > 0) this->startRemoteTempKeepAlive();
-    else this->stopRemoteTempKeepAlive();
+    ESP_LOGD(LOG_REMOTE_TEMP, "setting remote temperature to %.1f", this->remoteTemperature_);
+    if (setting > 0) {
+        this->startRemoteTempKeepAlive();
+        // Reset the watchdog timeout (HA sent us a fresh value)
+        this->pingExternalTemperature();
+    } else {
+        this->stopRemoteTempKeepAlive();
+        // Nothing left to time out
+        this->cancel_timeout(SHEDULER_REMOTE_TEMP_TIMEOUT);
+    }
 }
 
 // --- HEAT_COOL band persistence (opt-in: supports.restore_setpoints) ----------------

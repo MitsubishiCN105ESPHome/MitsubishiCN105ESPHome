@@ -54,6 +54,7 @@ add_executable(cn105_tests
     test_idle_dual_band.cpp
     test_fan_speeds.cpp
     test_functions_restore.cpp
+    test_build_frame.cpp
 )
 
 target_link_libraries(cn105_tests

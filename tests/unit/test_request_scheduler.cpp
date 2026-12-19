@@ -1578,6 +1578,33 @@ TEST(FunctionsReadsInCycle, TheUserCanAskAgainAfterTheReadsWereGivenUp) {
     EXPECT_FALSE(h.scheduler.is_disabled(kPart2Code));
 }
 
+TEST(FunctionsReadsInCycle, IsGivenUpFollowsTheStateOfTheReads) {
+    // PAC passthrough asks before re-reading after the controller changed function settings:
+    // enable() would do nothing for reads that were given up
+    FunctionsHarness h;
+    EXPECT_FALSE(h.reads.is_given_up());
+    h.reads.give_up(h.scheduler);
+    EXPECT_TRUE(h.reads.is_given_up());
+    h.reads.enable(h.scheduler);
+    EXPECT_TRUE(h.reads.is_given_up()) << "enable() does not bring them back";
+    h.reads.user_request(h.scheduler);
+    EXPECT_FALSE(h.reads.is_given_up());
+}
+
+TEST(FunctionsReadsInCycle, ThreeFailedAttemptsMakeTheReadsGivenUp) {
+    FunctionsHarness h(/*functionsEnabled=*/true, /*restoreOption=*/false);
+    for (int cycle = 0; cycle < 3; ++cycle) {
+        EXPECT_FALSE(h.reads.is_given_up()) << "before attempt " << (cycle + 1);
+        h.reads.enable(h.scheduler);
+        h.startCycle();
+        ASSERT_TRUE(h.deliver(0x02));
+        ASSERT_TRUE(h.fireTimeoutFor(kPart1Code));
+        if (!h.scheduler.is_disabled(kPart2Code)) ASSERT_TRUE(h.deliver(kPart2Code));
+        ASSERT_TRUE(h.deliver(kRoomCode));
+    }
+    EXPECT_TRUE(h.reads.is_given_up());
+}
+
 TEST(FunctionsReadsInCycle, NoReadWhileAWriteIsPending) {
     FunctionsHarness h;
     h.writePending = true;

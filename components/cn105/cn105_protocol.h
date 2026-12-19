@@ -29,6 +29,25 @@ inline uint8_t checksum(const uint8_t* bytes, int len) {
 }
 
 // ════════════════════════════════════════════════════════════════
+// PAC UART
+// ════════════════════════════════════════════════════════════════
+
+/// Build a complete CN105 frame: FC cmd 01 30 len payload... checksum.
+/// @return total frame size (len + 6). `frame_buffer` must hold at least len + 6 bytes.
+inline int build_frame(uint8_t cmd, uint8_t profile, const uint8_t* payload, uint8_t len, uint8_t* frame_buffer) {
+    frame_buffer[0] = 0xFC;
+    frame_buffer[1] = cmd;
+    frame_buffer[2] = 0x01;
+    frame_buffer[3] = profile;
+    frame_buffer[4] = len;
+    if (len > 0 && payload != nullptr) {
+        std::memcpy(&frame_buffer[5], payload, len);
+    }
+    frame_buffer[5 + len] = checksum(frame_buffer, 5 + len);
+    return len + 6;
+}
+
+// ════════════════════════════════════════════════════════════════
 // Temperature decoding / encoding
 // ════════════════════════════════════════════════════════════════
 

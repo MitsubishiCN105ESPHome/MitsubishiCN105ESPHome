@@ -288,6 +288,7 @@ namespace esphome {
 
         // Configurable grace period before sending CONNECT (to let the OTA stream attach)
         void set_connection_bootstrap_delay(uint32_t delay_ms) { this->conn_bootstrap_delay_ms_ = delay_ms; }
+        void set_wifi_wait_timeout(uint32_t timeout_ms) { this->wifi_wait_timeout_ms_ = timeout_ms; }
 
         // Installer mode: uses an extended CONNECT handshake (0x5B) after the standard one (0x5A)
         void set_installer_mode(bool mode) {
@@ -519,6 +520,9 @@ namespace esphome {
         DriverState state_ = DriverState::BOOT;
         uint32_t boot_ms_ = 0;
         uint32_t conn_bootstrap_delay_ms_{ 10000 };  // par défaut 10s
+        // Longest wait for WiFi before connecting to the heat pump anyway (0 = do not wait).
+        // Counted from boot; the grace delay above still applies.
+        uint32_t wifi_wait_timeout_ms_{ 120000 };
 
         bool power_unit_is_btu_{ false };  // true = la PAC envoie en BTU/s (conversion ×3600/1055.056 ≈ ×3.412)
         bool supports_dual_setpoint_ = false;

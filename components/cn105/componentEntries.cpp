@@ -145,35 +145,33 @@ void CN105Climate::loop() {
 void CN105Climate::maybe_start_connection_() {
     switch (state_) {
         case DriverState::BOOT: {
-            // Arm a 120s global timeout (fires once, forces connection even without WiFi)
-            this->set_timeout("cn105_bootstrap_timeout", 120000, [this]() {
-                if (state_ >= DriverState::CONNECTING) return;
-                ESP_LOGW(LOG_CONN_TAG, "Bootstrap connexion: timeout 120s, démarrage CN105 malgré tout");
-                this->setupUART();
-                this->sendFirstConnectionPacket();
-            });
-
 #ifdef USE_WIFI
             if (wifi::global_wifi_component != nullptr && !wifi::global_wifi_component->is_connected()) {
                 this->transition_to_(DriverState::WAIT_WIFI);
-                ESP_LOGI(LOG_CONN_TAG, "Bootstrap connexion: attente WiFi avant init UART/CONNECT");
+                ESP_LOGI(LOG_CONN_TAG, "Bootstrap: waiting for WiFi before UART init and CONNECT (max %" PRIu32 "ms)", this->wifi_wait_timeout_ms_);
                 return;
             }
 #endif
             // WiFi ready (or no WiFi) — check grace delay
             this->transition_to_(DriverState::WAIT_GRACE);
-            ESP_LOGI(LOG_CONN_TAG, "Bootstrap connexion: délai de grâce %" PRIu32 "ms pour logs OTA", this->conn_bootstrap_delay_ms_);
+            ESP_LOGI(LOG_CONN_TAG, "Bootstrap: grace delay %" PRIu32 "ms to let the OTA log stream attach", this->conn_bootstrap_delay_ms_);
             return;
         }
 
         case DriverState::WAIT_WIFI: {
 #ifdef USE_WIFI
             if (wifi::global_wifi_component != nullptr && !wifi::global_wifi_component->is_connected()) {
-                return;  // still waiting
+                if (CUSTOM_MILLIS - this->boot_ms_ < this->wifi_wait_timeout_ms_) {
+                    return;  // still waiting
+                }
+                ESP_LOGW(LOG_CONN_TAG, "Bootstrap: WiFi still down after %" PRIu32 "ms, starting CN105 anyway (grace delay skipped)", this->wifi_wait_timeout_ms_);
+                this->setupUART();
+                this->sendFirstConnectionPacket();
+                return;
             }
 #endif
             this->transition_to_(DriverState::WAIT_GRACE);
-            ESP_LOGI(LOG_CONN_TAG, "Bootstrap connexion: WiFi connecté, délai de grâce %" PRIu32 "ms", this->conn_bootstrap_delay_ms_);
+            ESP_LOGI(LOG_CONN_TAG, "Bootstrap: WiFi connected, grace delay %" PRIu32 "ms", this->conn_bootstrap_delay_ms_);
             return;
         }
 
@@ -182,7 +180,7 @@ void CN105Climate::maybe_start_connection_() {
             if (elapsed < this->conn_bootstrap_delay_ms_) {
                 return;  // grace delay not elapsed yet
             }
-            ESP_LOGI(LOG_CONN_TAG, "Bootstrap connexion: init UART + envoi CONNECT (loop)");
+            ESP_LOGI(LOG_CONN_TAG, "Bootstrap: UART init and sending CONNECT (loop)");
             this->setupUART();
             this->sendFirstConnectionPacket();
             // setupUART() transitions to CONNECTING if UART config is valid

@@ -248,7 +248,9 @@ The `remote_temperature_timeout` setting allows the unit to revert back to the i
 
 `connection_bootstrap_delay` delays the initial CN105 UART connection sequence (UART init + CONNECT handshake) **after boot**, to ensure the OTA log stream has time to attach. This is useful when troubleshooting cold-boot issues remotely: without a delay, the very first connection logs can be missed because the log client connects a few seconds after reboot. While this delay is active, the component will **not start communication cycles** until the heatpump replies with the connection success packet.
 
-Recommended: start with `10s` and increase (e.g., `30s`) if you still miss early logs. A safety fallback starts anyway after 120s.
+Recommended: start with `10s` and increase (e.g., `30s`) if you still miss early logs.
+
+`wifi_wait_timeout` (default `120s`) is the longest the CN105 connection is held back while WiFi is down, counted from boot. If WiFi comes up, the connection starts once `connection_bootstrap_delay` has passed. If WiFi is still down when the timeout expires, the component connects at once and skips that delay, since no OTA log stream can attach without WiFi anyway. The heat pump handshake itself does not need WiFi. Set `0s` to never wait for WiFi, for example when the unit must keep working without WiFi or Home Assistant.
 
 `installer_mode` enables an extended CN105 connection handshake (CONNECT command `0x5B`) **after** a successful standard handshake (`0x5A`). Some indoor units (notably some ducted SEZ variants) may require this to unlock installer/service privileges so that Function Settings (ISU / `hardware_settings`) return real values instead of `0`. Default is `false` for maximum compatibility. The sequence is:
 
@@ -294,6 +296,8 @@ climate:
     debounce_delay: 100ms
     # Delay the initial UART/CONNECT bootstrap to avoid missing early OTA logs
     connection_bootstrap_delay: 30s
+    # Longest wait for WiFi at boot before connecting to the heat pump anyway (default 120s, 0s = don't wait)
+    wifi_wait_timeout: 120s
     # Optional: use extended CONNECT handshake (0x5B) for installer/service privileges
     installer_mode: false
     # Switch the unit back on after a Function Settings read/write, if it was on before (default: false)

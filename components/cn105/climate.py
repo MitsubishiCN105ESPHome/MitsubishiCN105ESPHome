@@ -185,6 +185,7 @@ CONF_REMOTE_TEMP_LEGACY_OFFSET = "remote_temperature_legacy_offset"
 CONF_REMOTE_TEMP_KEEPALIVE_INTERVAL = "remote_temperature_keepalive_interval"
 CONF_DEBOUNCE_DELAY = "debounce_delay"
 CONF_CONNECTION_BOOTSTRAP_DELAY = "connection_bootstrap_delay"
+CONF_WIFI_WAIT_TIMEOUT = "wifi_wait_timeout"
 CONF_INSTALLER_MODE = "installer_mode"
 CONF_LOSSNAY = "lossnay"
 
@@ -575,6 +576,9 @@ CONFIG_SCHEMA = (
             cv.Optional(CONF_CONNECTION_BOOTSTRAP_DELAY, default="10s"): cv.All(
                 cv.update_interval
             ),
+            # Longest wait for WiFi at boot before connecting to the heat pump anyway,
+            # counted from boot. 0s = do not wait.
+            cv.Optional(CONF_WIFI_WAIT_TIMEOUT, default="120s"): cv.positive_time_period_milliseconds,
             cv.Optional(CONF_INSTALLER_MODE, default=False): cv.boolean,
             cv.Optional(CONF_LOSSNAY, default=False): cv.boolean,
             cv.Optional(
@@ -752,6 +756,11 @@ def to_code(config):
     cg.add(
         var.set_connection_bootstrap_delay(
             int(config[CONF_CONNECTION_BOOTSTRAP_DELAY].total_milliseconds)
+        )
+    )
+    cg.add(
+        var.set_wifi_wait_timeout(
+            int(config[CONF_WIFI_WAIT_TIMEOUT].total_milliseconds)
         )
     )
 

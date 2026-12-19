@@ -103,6 +103,8 @@ public:
         scheduler.reset_failures(FUNCTIONS_GET_PART1);
         scheduler.reset_failures(FUNCTIONS_GET_PART2);
     }
+    /// The reads were given up: enable() does nothing until the user asks again.
+    bool is_given_up() const { return this->given_up_; }
     /// Before the cycle that serves a read request or a retry: enable both reads, unless given up.
     void enable(RequestScheduler& scheduler) const {
         if (this->given_up_) {

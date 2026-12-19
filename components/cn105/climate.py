@@ -263,7 +263,7 @@ HardwareSettingSelect = cg.global_ns.class_(
 )
 
 
-# --- Fonction d'aide pour récupérer les pins TX/RX (identique à votre version corrigée) ---
+# ---Help function to recover TX/RX pins (identical to your patched version) ---
 def get_uart_pins_from_config(core_config, target_uart_id_str):
     tx_pin_num = -1
     rx_pin_num = -1

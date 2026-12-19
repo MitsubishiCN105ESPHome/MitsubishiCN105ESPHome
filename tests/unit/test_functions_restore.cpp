@@ -718,6 +718,43 @@ TEST(FunctionsPowerRestorePacket, TheQueuedWantedSettingsAreNotTouched) {
 }
 
 // ----------------------------------------------------------------------------
+// PAC passthrough and the saved power
+// ----------------------------------------------------------------------------
+//
+// In passthrough the ESP reads the controller's 0x02 polls, so the snapshot gets a save. The controller
+// may change the power afterwards; entering and leaving passthrough (dropPendingHaCommands) resets the
+// snapshot so that save is never restored over the controller's choice.
+
+TEST(FunctionsPassthrough, ASaveSnoopedDuringPassthroughIsNotRestoredAfterwards) {
+    FunctionsSnapshot snap = enabledSnapshot();
+    ASSERT_TRUE(snap.capture(unitOn(), kStartMs));     // the controller's 0x02, snooped
+    snap.reset();                                      // passthrough ends
+    EXPECT_FALSE(snap.valid());
+    EXPECT_FALSE(esphome::cn105::can_send_functions_packet(snap));
+    EXPECT_FALSE(snap.take_restore(false, kStartMs + 500).restore);
+}
+
+TEST(FunctionsPassthrough, TheNextAccessAfterPassthroughNeedsAFreshSettingsRead) {
+    FunctionsSnapshot snap = enabledSnapshot();
+    ASSERT_TRUE(snap.capture(unitOn(), kStartMs));
+    snap.reset();
+    ASSERT_FALSE(esphome::cn105::can_send_functions_packet(snap));
+    ASSERT_TRUE(snap.capture(unitOff(), kStartMs + 5000));      // the cycle's own 0x02, after the controller turned it off
+    EXPECT_TRUE(esphome::cn105::can_send_functions_packet(snap));
+    EXPECT_FALSE(snap.take_restore(false, kStartMs + 5300).restore);   // it was off: stays off
+}
+
+TEST(FunctionsPassthrough, ResetKeepsTheOptionSetting) {
+    FunctionsSnapshot snap = enabledSnapshot();
+    snap.reset();
+    EXPECT_TRUE(snap.enabled());
+    FunctionsSnapshot off;
+    off.reset();
+    EXPECT_FALSE(off.enabled());
+    EXPECT_TRUE(esphome::cn105::can_send_functions_packet(off));
+}
+
+// ----------------------------------------------------------------------------
 // FunctionsEdits
 // ----------------------------------------------------------------------------
 

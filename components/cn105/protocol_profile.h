@@ -57,6 +57,8 @@ class Cn105ProtocolProfile {
     virtual void set_vane_setting(const char* setting) {}
     virtual void set_wide_vane_setting(const char* setting) {}
     virtual void set_airflow_setting(const char* setting) {}
+    // Republish the vane/wide vane selects from `settings` where they differ.
+    virtual void update_extra_select_components(heatpumpSettings& settings) {}
     virtual bool accepts_remote_temperature(float setting) { return allow_operation(ProfileFeature::REMOTE_TEMPERATURE); }
     virtual bool can_control_airflow() const { return false; }
     virtual void update_action() = 0;

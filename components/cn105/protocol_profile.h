@@ -38,7 +38,7 @@ class Cn105ProtocolProfile {
     virtual bool decode_submode() = 0;
     virtual void decode_hvac_options() {}
     virtual void encode_control(uint8_t* packet) = 0;
-    virtual void encode_remote_temperature(uint8_t* packet) {}
+    virtual void encode_remote_temperature(uint8_t* packet, float temperature) {}
     virtual void encode_run_states(uint8_t* packet) {}
     virtual bool encode_functions(uint8_t* first, uint8_t* second, const heatpumpFunctions& functions) { return false; }
     virtual void apply_functions() {}

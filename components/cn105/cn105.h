@@ -238,7 +238,8 @@ namespace esphome {
         // set_remote_temp(0) to switch back to the internal sensor.
         void set_remote_temperature(float);
         void sendRemoteTemperature();
-        void sendRemoteTemperaturePacket();  // Send packet only, without resetting watchdog
+        // Send packet only, without resetting watchdog
+        bool sendRemoteTemperaturePacket(float temperature);
         void sendWantedRunStates();
         float getDeadbandAdjustedTemperature(float remoteTemperature);
 

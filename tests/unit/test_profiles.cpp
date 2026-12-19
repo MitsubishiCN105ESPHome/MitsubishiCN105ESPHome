@@ -168,6 +168,33 @@ TEST(HeatPumpProfile, RemoteTemperatureLegacyOffsetOnlyAffectsLegacyByte) {
     EXPECT_EQ(internal[8], 0x80);  // no remote sensor: the offset does not apply
 }
 
+TEST(HeatPumpProfile, RemoteTemperatureDecodeInvertsEncode) {
+    for (float t = 10.0f; t <= 31.5f; t += 0.5f) {
+        uint8_t packet[22]{};
+        HeatPumpProtocol::encode_remote_temperature(packet, t);
+        EXPECT_FLOAT_EQ(HeatPumpProtocol::decode_remote_temperature(packet), t);
+
+        // Encoding A only (encoding B byte left at zero)
+        packet[8] = 0;
+        EXPECT_FLOAT_EQ(HeatPumpProtocol::decode_remote_temperature(packet), t);
+    }
+    uint8_t internal[22]{};
+    HeatPumpProtocol::encode_remote_temperature(internal, 0);
+    EXPECT_FLOAT_EQ(HeatPumpProtocol::decode_remote_temperature(internal), 0);
+}
+
+TEST(HeatPumpProfile, RemoteTemperatureDecodeIgnoresBytesWhenEnableFlagIsClear) {
+    // The PAC fallback temperature and the PAC log line both rely on this: a "revert to internal
+    // sensor" frame must decode to 0 whatever the temperature bytes hold.
+    uint8_t packet[22]{};
+    HeatPumpProtocol::encode_remote_temperature(packet, 21.5);
+    EXPECT_FLOAT_EQ(HeatPumpProtocol::decode_remote_temperature(packet), 21.5f);
+    packet[6] = 0x00;
+    EXPECT_FLOAT_EQ(HeatPumpProtocol::decode_remote_temperature(packet), 0);
+    packet[6] = 0xFE;  // other flag bits set, enable bit still clear
+    EXPECT_FLOAT_EQ(HeatPumpProtocol::decode_remote_temperature(packet), 0);
+}
+
 TEST(HeatPumpProfile, RemoteTemperatureRoundTripsThroughRoomStatus) {
     using esphome::cn105::CommonProtocol;
     for (float t = 10.0f; t <= 31.5f; t += 0.5f) {

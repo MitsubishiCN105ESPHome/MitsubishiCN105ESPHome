@@ -361,7 +361,7 @@ namespace esphome {
         bool processInput(void);
         void processDataPacket();
         void getErrorInfoFromResponsePacket();
-    void getDataFromResponsePacket();
+        void getDataFromResponsePacket();
         void getPowerFromResponsePacket(); //NET added
         void getSettingsFromResponsePacket();
         void getRoomTemperatureFromResponsePacket();
@@ -472,7 +472,6 @@ namespace esphome {
 
         unsigned long lastResponseMs;
 
-
         uint32_t remote_temp_timeout_;
         int remote_temp_legacy_offset_ = 17;  // legacy remote temperature byte: round(2*T) - offset
         uint32_t remote_temp_keepalive_interval_ms_ = DEFAULT_REMOTE_TEMP_KEEPALIVE_INTERVAL_MS;
@@ -537,6 +536,7 @@ namespace esphome {
         bool restore_setpoints_ = false;
         void restore_setpoint_state_();
         void save_setpoint_state_();
+
         // Records the one request that is waiting for a heat pump reply. Every sender claims it
         // before writing and every reply is matched against it (see bus_gate.h).
         // WRITES ARE SEQUENTIAL: claim -> write -> wait for reply or timeout -> next packet, in the cycle or,

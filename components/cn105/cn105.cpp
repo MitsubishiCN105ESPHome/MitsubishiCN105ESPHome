@@ -90,6 +90,7 @@ CN105Climate::CN105Climate(uart::UARTComponent* uart, bool lossnay) :
     this->lastSend = 0;
     this->infoMode = 0;
     this->lastConnectRqTimeMs = 0;
+    this->lastReconnectTimeMs = 0;
     // currentStatus fields are now default-initialized via heatpumpStatus struct defaults
     this->tx_pin_ = -1;
     this->rx_pin_ = -1;
@@ -274,7 +275,7 @@ void CN105Climate::set_remote_temp_timeout(uint32_t timeout) {
     } else {
         //ESP_LOGI(LOG_ACTION_EVT_TAG, "set_remote_temp_timeout is set to %lu", timeout);
         log_info_uint32(LOG_REMOTE_TEMP, "set_remote_temp_timeout is set to ", timeout);
-
+        // Start the timer
         this->pingExternalTemperature();
     }
 }

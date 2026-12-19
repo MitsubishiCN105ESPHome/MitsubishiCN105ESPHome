@@ -1,5 +1,6 @@
 #include "cn105.h"
-#include <algorithm>  // for std::max
+// for std::max
+#include <algorithm>
 
 using namespace esphome;
 
@@ -10,7 +11,8 @@ uint8_t CN105Climate::checkSum(uint8_t bytes[], int len) {
 
 void CN105Climate::sendFirstConnectionPacket() {
     if (this->isUARTReady_()) {
-        this->lastReconnectTimeMs = CUSTOM_MILLIS;          // marker to prevent to many reconnections
+        // marker to prevent to many reconnections
+        this->lastReconnectTimeMs = CUSTOM_MILLIS;
         this->setHeatpumpConnected(false);
         uint8_t packet[CONNECT_LEN];
         memcpy(packet, CONNECT, CONNECT_LEN);
@@ -20,7 +22,8 @@ void CN105Climate::sendFirstConnectionPacket() {
         ESP_LOGI(LOG_CONN_TAG, "Sending the connection packet in Standard mode (0x%02X), profile 0x%02X...", packet[1], packet[3]);
         this->hpPacketDebug(packet, CONNECT_LEN, LOG_CONN_TAG);
 
-        this->writePacket(packet, CONNECT_LEN, false);      // checkIsActive=false because it's the first packet and we don't have any reply yet
+        // checkIsActive=false because it's the first packet and we don't have any reply yet
+        this->writePacket(packet, CONNECT_LEN, false);
 
         this->lastSend = CUSTOM_MILLIS;
         this->lastConnectRqTimeMs = CUSTOM_MILLIS;

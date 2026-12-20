@@ -24,6 +24,8 @@
 #include "error_code_sensor.h"
 #include "remote_temp_source_info.h"
 #include "hvac_option_switch.h"
+#include "pac_force_switch.h"
+#include "pac_response_cache.h"
 #include "hardware_setting_select.h"
 #include "localization.h"
 #include "info_request.h"
@@ -128,6 +130,9 @@ namespace esphome {
         void set_remote_temperature_control_sensor(esphome::binary_sensor::BinarySensor* sensor);
         void set_remote_temperature_margin(float margin);
 
+        void set_pac_uart(uart::UARTComponent* pac_uart);
+        void set_pac_disconnect_switch(PacForceSwitch* disconnect_switch);
+
         //sensor::Sensor* compressor_frequency_sensor;
         binary_sensor::BinarySensor* iSee_sensor_ = nullptr;
         binary_sensor::BinarySensor* remote_temp_sensor_ = nullptr;
@@ -152,6 +157,7 @@ namespace esphome {
         uint32_t hardware_settings_interval_ms_{ 86400000 };  // Default 24h
         bool compressor_frequency_report_when_idle_{ false };
         bool compressor_frequency_report_when_idle_warning_shown_{ false };
+        PacForceSwitch* pac_disconnect_switch_ = nullptr;
 
         // The value of the code and value for the functions set.
         int functions_code_;
@@ -363,6 +369,11 @@ namespace esphome {
             return this->parent_;
         }
 
+        //Accessor method for the PAC UART pointer
+        uart::UARTComponent* get_pac_uart_() {
+            return this->pac_uart_;
+        }
+
         bool processInput(void);
         void processDataPacket();
         void getErrorInfoFromResponsePacket();
@@ -377,6 +388,20 @@ namespace esphome {
         void processCommand();
 
         uint8_t checkSum(uint8_t bytes[], int len);
+
+        bool processInputPac(void);
+        void processPacFrame();
+        // Latches the staleness of the PAC timestamps before their 32-bit age wraps (see latch_stale())
+        void sweepStalePacTimestamps(uint32_t now_ms);
+        void cacheInfoResponse();
+        void sendPacFrame(uint8_t cmd, const uint8_t* payload, uint8_t len);
+        void replyPacConnect();
+        void replyPacInstallerConnect();
+        void cacheInstallerConnectReply();
+        void replyCachedInfo(uint8_t code);
+        void invalidatePacCacheEntry(uint8_t code);
+        void replyPacSetAck();
+        void logPacSet(const uint8_t* payload, int len);
 
         bool isHomeAssistantAvailable(uint32_t now_ms) const;
         // Tracks Home Assistant availability on every loop pass (when something uses it) and logs changes
@@ -494,6 +519,8 @@ namespace esphome {
         int baud_ = 0;
         int tx_pin_ = -1;
         int rx_pin_ = -1;
+
+        uart::UARTComponent* pac_uart_ = nullptr;
 
         //HardwareSerial* _HardSerial{ nullptr };
         unsigned long lastSend;
@@ -623,10 +650,19 @@ namespace esphome {
         void writeFunctionsPowerRestore(const char* power);
         void onFunctionsSavePowerReply();
 
+        cn105_protocol::FrameParser pac_parser_;
+
+        // The replies served to the upstream controller in normal mode (see pac_response_cache.h)
+        cn105_protocol::PacResponseCache pac_cache_;
+
+        bool pac_disconnect_forced_ = false;
         // set when something needs to know whether Home Assistant is available (the heartbeat source)
         bool ha_availability_tracked_ = false;
         bool ha_ok_ = false;
         uint32_t ha_change_ms_ = 0;
+        static constexpr uint8_t INSTALLER_CONNECT_REPLY_MAX_LEN = 32;
+        uint8_t installer_connect_reply_[INSTALLER_CONNECT_REPLY_MAX_LEN] = {};
+        uint8_t installer_connect_reply_len_ = 0;
 
         // UINT32_MAX = heartbeat not required
         uint32_t ha_heartbeat_timeout_ms_ = UINT32_MAX;

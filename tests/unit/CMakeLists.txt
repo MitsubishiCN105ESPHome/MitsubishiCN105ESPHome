@@ -56,6 +56,9 @@ add_executable(cn105_tests
     test_functions_restore.cpp
     test_build_frame.cpp
     test_ha_heartbeat.cpp
+    test_pac_cache_index.cpp
+    test_pac_response_cache.cpp
+    test_pac_frame_gate.cpp
 )
 
 target_link_libraries(cn105_tests

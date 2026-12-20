@@ -665,6 +665,11 @@ void CN105Climate::writeFunctionsTable() {
     }
     this->functions_first_packet_[21] = checkSum(this->functions_first_packet_, 21);
     this->functions_second_packet_[21] = checkSum(this->functions_second_packet_, 21);
+    // The unit is about to change. The step 2 replies refilled the PAC cache with the values from before the
+    // write: stop answering the controller's function GETs from it until step 4's replies refill it.
+    // (If step 4 fails they stay unanswered, rather than stale, until the next successful read.)
+    this->invalidatePacCacheEntry(FUNCTIONS_GET_PART1);
+    this->invalidatePacCacheEntry(FUNCTIONS_GET_PART2);
     this->sendFirstFunctionsPacket();
 }
 

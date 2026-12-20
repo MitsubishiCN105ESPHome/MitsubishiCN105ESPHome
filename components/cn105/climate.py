@@ -165,7 +165,11 @@ CONF_RESTORE_SETPOINTS = "restore_setpoints"
 CONF_UART_PAC = "uart_pac"
 CONF_HA_HEARTBEAT_SOURCE = "ha_heartbeat_source"
 CONF_HA_HEARTBEAT_TIMEOUT = "ha_heartbeat_timeout"
+CONF_PAC_PASSTHROUGH_SWITCH = "pac_passthrough_switch"
 CONF_PAC_DISCONNECT_SWITCH = "pac_disconnect_switch"
+CONF_PAC_PASSTHROUGH_SENSOR = "pac_passthrough_sensor"
+CONF_PAC_PASSTHROUGH_TIMEOUT = "pac_passthrough_timeout"
+CONF_PAC_BLOCK_FUNCTIONS_SET = "pac_block_functions_set"
 HA_HEARTBEAT_DEFAULT_TIMEOUT = 120000
 PacForceSwitch = cg.global_ns.class_(
     "PacForceSwitch", switch.Switch, cg.Component
@@ -442,11 +446,22 @@ HVAC_OPTION_SWITCH_SCHEMA = switch.switch_schema(HVACOptionSwitch).extend(
     {cv.GenerateID(CONF_ID): cv.declare_id(HVACOptionSwitch)}
 )
 
+PAC_PASSTHROUGH_SWITCH_SCHEMA = switch.switch_schema(
+    PacForceSwitch,
+).extend({cv.GenerateID(CONF_ID): cv.declare_id(PacForceSwitch)}).extend(
+    cv.COMPONENT_SCHEMA
+)
+
 PAC_DISCONNECT_SWITCH_SCHEMA = switch.switch_schema(
     PacForceSwitch,
 ).extend({cv.GenerateID(CONF_ID): cv.declare_id(PacForceSwitch)}).extend(
     cv.COMPONENT_SCHEMA
 )
+
+PAC_PASSTHROUGH_SENSOR_SCHEMA = binary_sensor.binary_sensor_schema(
+    binary_sensor.BinarySensor,
+    icon="mdi:swap-horizontal",
+).extend({cv.GenerateID(CONF_ID): cv.declare_id(binary_sensor.BinarySensor)})
 
 HARDWARE_SETTING_ITEM_SCHEMA = select.select_schema(
     HardwareSettingSelect, entity_category=ENTITY_CATEGORY_CONFIG
@@ -469,11 +484,15 @@ HARDWARE_SETTING_SCHEMA = cv.Schema(
 )
 
 def _final_validate(config):
-    if CONF_PAC_DISCONNECT_SWITCH in config and CONF_UART_PAC not in config:
-        raise cv.Invalid(
-            f"'{CONF_PAC_DISCONNECT_SWITCH}' requires '{CONF_UART_PAC}'",
-            path=[CONF_PAC_DISCONNECT_SWITCH],
-        )
+    for key in (
+        CONF_PAC_PASSTHROUGH_SWITCH,
+        CONF_PAC_DISCONNECT_SWITCH,
+        CONF_PAC_PASSTHROUGH_SENSOR,
+        CONF_PAC_PASSTHROUGH_TIMEOUT,
+        CONF_PAC_BLOCK_FUNCTIONS_SET
+    ):
+        if key in config and CONF_UART_PAC not in config:
+            raise cv.Invalid(f"'{key}' requires '{CONF_UART_PAC}'", path=[key])
 
     if CONF_HA_HEARTBEAT_TIMEOUT in config and CONF_HA_HEARTBEAT_SOURCE not in config:
         raise cv.Invalid(
@@ -481,13 +500,14 @@ def _final_validate(config):
             path=[CONF_HA_HEARTBEAT_TIMEOUT],
         )
 
-    # Home Assistant availability (heartbeat source) is read from the API or MQTT connection
+    # Home Assistant availability (heartbeat source, PAC passthrough) is read from the API or MQTT connection
     full_config = fv.full_config.get()
-    if CONF_HA_HEARTBEAT_SOURCE in config and "api" not in full_config and "mqtt" not in full_config:
-        raise cv.Invalid(
-            f"'{CONF_HA_HEARTBEAT_SOURCE}' requires either the 'api' or 'mqtt' component to be enabled.",
-            path=[CONF_HA_HEARTBEAT_SOURCE],
-        )
+    for key in (CONF_HA_HEARTBEAT_SOURCE, CONF_UART_PAC):
+        if key in config and "api" not in full_config and "mqtt" not in full_config:
+            raise cv.Invalid(
+                f"'{key}' requires either the 'api' or 'mqtt' component to be enabled.",
+                path=[key],
+            )
 
     if CONF_UART_PAC not in config:
         return config
@@ -695,7 +715,13 @@ CONFIG_SCHEMA = (
             # and how long it may stay silent. Without a heartbeat the API/MQTT connection check is used alone.
             cv.Optional(CONF_HA_HEARTBEAT_SOURCE): cv.use_id(text_sensor.TextSensor),
             cv.Optional(CONF_HA_HEARTBEAT_TIMEOUT): cv.update_interval,
+            # PAC auto-passthrough timeout, defaults to 60s.
+            # Set to "never" to disable auto-passthrough.
+            cv.Optional(CONF_PAC_PASSTHROUGH_SWITCH): PAC_PASSTHROUGH_SWITCH_SCHEMA,
             cv.Optional(CONF_PAC_DISCONNECT_SWITCH): PAC_DISCONNECT_SWITCH_SCHEMA,
+            cv.Optional(CONF_PAC_PASSTHROUGH_SENSOR): PAC_PASSTHROUGH_SENSOR_SCHEMA,
+            cv.Optional(CONF_PAC_PASSTHROUGH_TIMEOUT): cv.update_interval,
+            cv.Optional(CONF_PAC_BLOCK_FUNCTIONS_SET): cv.boolean,
         }
     )
     .extend(cv.COMPONENT_SCHEMA)
@@ -1029,6 +1055,10 @@ def to_code(config):
         cg.add(pac_uart.set_data_bits(8))
         cg.add(pac_uart.set_parity(UARTParityOptions.UART_CONFIG_PARITY_EVEN))
         cg.add(pac_uart.set_stop_bits(1))
+        if CONF_PAC_PASSTHROUGH_TIMEOUT in config:
+            cg.add(var.set_pac_passthrough_timeout(config[CONF_PAC_PASSTHROUGH_TIMEOUT]))
+        if CONF_PAC_BLOCK_FUNCTIONS_SET in config:
+            cg.add(var.set_pac_block_functions_set(config[CONF_PAC_BLOCK_FUNCTIONS_SET]))
 
     if CONF_HA_HEARTBEAT_SOURCE in config:
         heartbeat_source = yield cg.get_variable(config[CONF_HA_HEARTBEAT_SOURCE])
@@ -1038,11 +1068,21 @@ def to_code(config):
     elif CONF_HA_HEARTBEAT_SOURCE in config:
         cg.add(var.set_ha_heartbeat_timeout(HA_HEARTBEAT_DEFAULT_TIMEOUT))
 
+    if CONF_PAC_PASSTHROUGH_SWITCH in config:
+        pac_passthrough_switch = yield switch.new_switch(config[CONF_PAC_PASSTHROUGH_SWITCH])
+        # registered so its setup() applies restore_mode
+        yield cg.register_component(pac_passthrough_switch, config[CONF_PAC_PASSTHROUGH_SWITCH])
+        cg.add(var.set_pac_passthrough_switch(pac_passthrough_switch))
+
     if CONF_PAC_DISCONNECT_SWITCH in config:
         pac_disconnect_switch = yield switch.new_switch(config[CONF_PAC_DISCONNECT_SWITCH])
         # registered so its setup() applies restore_mode
         yield cg.register_component(pac_disconnect_switch, config[CONF_PAC_DISCONNECT_SWITCH])
         cg.add(var.set_pac_disconnect_switch(pac_disconnect_switch))
+
+    if CONF_PAC_PASSTHROUGH_SENSOR in config:
+        pac_passthrough_sensor = yield binary_sensor.new_binary_sensor(config[CONF_PAC_PASSTHROUGH_SENSOR])
+        cg.add(var.set_pac_passthrough_sensor(pac_passthrough_sensor))
 
     if CONF_HARDWARE_SETTINGS in config:
         hw_config = config[CONF_HARDWARE_SETTINGS]

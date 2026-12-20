@@ -60,12 +60,14 @@ void CN105Climate::setup() {
 void CN105Climate::loop() {
     // Bootstrap connection CN105 (UART + CONNECT) from loop()
     this->maybe_start_connection_();
-
+    // Collect expired requests before processInputPac() can claim the bus over them,
+    // otherwise the timeout is never counted.
     this->checkBusTimeout();
-    // keeps ha_ok_ up to date (only when something uses it)
+    // before updatePacPassthroughState(), which reads the result
     this->updateHaAvailability();
     // always drain the PAC UART, even before the HP is connected
     this->processInputPac();
+    this->updatePacPassthroughState();
 
     // Inform user about report_when_idle property if not configured, but only if compressor frequency sensor is configured.
     // Wait for UART to be ready so log messages appear via OTA update.
@@ -81,7 +83,8 @@ void CN105Climate::loop() {
 
     // As long as the connection is not successful, we do not launch ANY cycle/write (otherwise it short-circuits the delay).
     // We still continue to read/process the input in order to detect 0x7A/0x7B (connection success).
-    const bool can_talk_to_hp = this->isHeatpumpConnected();
+    // In PAC passthrough the upstream controller owns the bus: no polling, no writes.
+    const bool can_talk_to_hp = this->isHeatpumpConnected() && !this->is_pac_passthrough();
     // Only one request may wait for a reply at a time. While one does, nothing new is sent and
     // the pending work is retried on a later pass.
     const bool bus_idle = this->bus_gate_.is_idle(CUSTOM_MILLIS);
@@ -119,7 +122,10 @@ void CN105Climate::loop() {
                         // last remote temperature it received for as long as the cycles keep timing out.
                         if (this->shouldSendExternalTemperature_) {
                             this->set_timeout("remote_temp_after_timeout", RequestScheduler::RESPONSE_GAP_MS, [this]() {
-                                if (this->isHeatpumpConnected() && this->shouldSendExternalTemperature_) {
+                                // In passthrough the flag is left for sendRemoteTemperatureDuringPassthrough(),
+                                // which knows to fall back to the controller's temperature.
+                                if (this->isHeatpumpConnected() && this->shouldSendExternalTemperature_ &&
+                                    !this->is_pac_passthrough()) {
                                     this->sendRemoteTemperature();
                                 }
                             });
@@ -239,6 +245,11 @@ void CN105Climate::checkBusTimeout() {
     case cn105::BusRequestKind::FUNCTIONS_RESTORE_POWER:
         ESP_LOGW(TAG, "No ack for the functions power restore, the unit may be left off");
         this->finishFunctionsRestore();
+        break;
+    case cn105::BusRequestKind::PASSTHROUGH_FORWARD:
+        this->pac_unanswered_forward_count_++;
+        ESP_LOGW(TAG, "No heat pump reply to forwarded request (%u/%u)",
+            this->pac_unanswered_forward_count_, PAC_MAX_UNANSWERED_FORWARDS);
         break;
     default:
         ESP_LOGW(TAG, "No heat pump reply to request (kind %u)", static_cast<unsigned>(*expired_kind));

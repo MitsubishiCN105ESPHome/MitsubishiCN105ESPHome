@@ -222,10 +222,22 @@ void CN105Climate::processCommand() {
     switch (this->parser_.command()) {
     case 0x61:  /* last update was successful */
         this->hpPacketDebug(this->parser_.raw(), this->parser_.frame_size(), LOG_ACK);
-        this->handleHeatpumpAck();
+        if (this->is_pac_passthrough()) {
+            this->relayHpFrameToPac();
+        } else {
+            this->handleHeatpumpAck();
+        }
         break;
     case 0x62:  /* packet contains data (room °C, settings, timer, status, or functions...)*/
-        this->getDataFromResponsePacket();
+        if (this->is_pac_passthrough()) {
+            // bypass the scheduler so it doesn't fire its own next request.
+            // relayHpFrameToPac() caches the reply once the bus gate has matched it.
+            if (this->relayHpFrameToPac()) {
+                this->snoopPassthroughReply();
+            }
+        } else {
+            this->getDataFromResponsePacket();
+        }
         break;
     case 0x7a:  // Standard handshake
         if (this->profile_->accepts_handshake(this->parser_.command(), this->parser_.raw()[3])) {

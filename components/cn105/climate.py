@@ -2,6 +2,7 @@ import logging
 
 import esphome.codegen as cg
 import esphome.config_validation as cv
+import esphome.final_validate as fv
 from esphome.components.uptime.sensor import UptimeSecondsSensor
 
 from esphome.components import (
@@ -160,6 +161,10 @@ CONF_REPORT_WHEN_IDLE = "report_when_idle"
 # Support explicite du DUAL setpoint via YAML
 CONF_DUAL_SETPOINT = "dual_setpoint"
 CONF_RESTORE_SETPOINTS = "restore_setpoints"
+
+CONF_HA_HEARTBEAT_SOURCE = "ha_heartbeat_source"
+CONF_HA_HEARTBEAT_TIMEOUT = "ha_heartbeat_timeout"
+HA_HEARTBEAT_DEFAULT_TIMEOUT = 120000
 
 DEFAULT_CLIMATE_MODES = ["AUTO", "COOL", "HEAT", "DRY", "FAN_ONLY", "HEAT_COOL"]
 DEFAULT_FAN_MODES = ["AUTO", "MIDDLE", "QUIET", "LOW", "MEDIUM", "HIGH"]
@@ -452,6 +457,24 @@ HARDWARE_SETTING_SCHEMA = cv.Schema(
     }
 )
 
+def _final_validate(config):
+    if CONF_HA_HEARTBEAT_TIMEOUT in config and CONF_HA_HEARTBEAT_SOURCE not in config:
+        raise cv.Invalid(
+            f"'{CONF_HA_HEARTBEAT_TIMEOUT}' requires '{CONF_HA_HEARTBEAT_SOURCE}'",
+            path=[CONF_HA_HEARTBEAT_TIMEOUT],
+        )
+
+    # Home Assistant availability (heartbeat source) is read from the API or MQTT connection
+    full_config = fv.full_config.get()
+    if CONF_HA_HEARTBEAT_SOURCE in config and "api" not in full_config and "mqtt" not in full_config:
+        raise cv.Invalid(
+            f"'{CONF_HA_HEARTBEAT_SOURCE}' requires either the 'api' or 'mqtt' component to be enabled.",
+            path=[CONF_HA_HEARTBEAT_SOURCE],
+        )
+
+    return config
+
+FINAL_VALIDATE_SCHEMA = _final_validate
 
 def validate_lossnay_config(config):
     if not config.get(CONF_LOSSNAY, False):
@@ -623,6 +646,10 @@ CONFIG_SCHEMA = (
                     ),
                 }
             ),
+            # Home Assistant availability: a text sensor whose updates count as "Home Assistant is alive",
+            # and how long it may stay silent. Without a heartbeat the API/MQTT connection check is used alone.
+            cv.Optional(CONF_HA_HEARTBEAT_SOURCE): cv.use_id(text_sensor.TextSensor),
+            cv.Optional(CONF_HA_HEARTBEAT_TIMEOUT): cv.update_interval,
         }
     )
     .extend(cv.COMPONENT_SCHEMA)
@@ -948,6 +975,14 @@ def to_code(config):
         hp_connection_sensor_ = yield sensor.new_sensor(conf)
         yield cg.register_component(hp_connection_sensor_, conf)
         cg.add(var.set_hp_uptime_connection_sensor(hp_connection_sensor_))
+
+    if CONF_HA_HEARTBEAT_SOURCE in config:
+        heartbeat_source = yield cg.get_variable(config[CONF_HA_HEARTBEAT_SOURCE])
+        cg.add(var.set_ha_heartbeat_source(heartbeat_source))
+    if CONF_HA_HEARTBEAT_TIMEOUT in config:
+        cg.add(var.set_ha_heartbeat_timeout(config[CONF_HA_HEARTBEAT_TIMEOUT]))
+    elif CONF_HA_HEARTBEAT_SOURCE in config:
+        cg.add(var.set_ha_heartbeat_timeout(HA_HEARTBEAT_DEFAULT_TIMEOUT))
 
     if CONF_HARDWARE_SETTINGS in config:
         hw_config = config[CONF_HARDWARE_SETTINGS]

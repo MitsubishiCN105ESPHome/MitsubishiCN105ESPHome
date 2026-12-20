@@ -576,7 +576,8 @@ namespace esphome {
         uint32_t boot_ms_ = 0;
         uint32_t conn_bootstrap_delay_ms_{ 10000 };  // par défaut 10s
         // Longest wait for WiFi before connecting to the heat pump anyway (0 = bypass WiFi wait, skip to grace delay).
-        // Counted from boot; the grace delay above still applies.
+        // Counted from boot. If WiFi comes up in time, the grace delay above (also counted from boot)
+        // still applies; if the timeout expires with WiFi still down, the grace delay is skipped.
         uint32_t wifi_wait_timeout_ms_{ 120000 };
 
         bool power_unit_is_btu_{ false };  // true = la PAC envoie en BTU/s (conversion ×3600/1055.056 ≈ ×3.412)

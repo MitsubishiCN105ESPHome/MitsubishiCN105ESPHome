@@ -29,6 +29,12 @@ bool CN105Climate::setFunctions() {
     this->functions_write_in_flight_ = true;   // from here every end of the attempt is counted once
     this->functions_write_part_failed_ = false;
     this->functions_write_stage_ = FunctionsWriteStage::READ_BEFORE;
+    // The PAC cache's function settings replies are stale from here on. Step 2's replies refill them with
+    // the values from before the write, so writeFunctionsTable() drops them again right before step 3 sends;
+    // step 4's replies refill them with what the unit holds after the write.
+    this->invalidatePacCacheEntry(FUNCTIONS_GET_PART1);
+    this->invalidatePacCacheEntry(FUNCTIONS_GET_PART2);
+
     this->functions_snapshot_.discard();
     if (this->functions_snapshot_.enabled()) {
         this->sendFunctionsSettingsSavePower();

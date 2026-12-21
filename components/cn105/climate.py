@@ -162,9 +162,14 @@ CONF_REPORT_WHEN_IDLE = "report_when_idle"
 CONF_DUAL_SETPOINT = "dual_setpoint"
 CONF_RESTORE_SETPOINTS = "restore_setpoints"
 
+CONF_UART_PAC = "uart_pac"
 CONF_HA_HEARTBEAT_SOURCE = "ha_heartbeat_source"
 CONF_HA_HEARTBEAT_TIMEOUT = "ha_heartbeat_timeout"
+CONF_PAC_DISCONNECT_SWITCH = "pac_disconnect_switch"
 HA_HEARTBEAT_DEFAULT_TIMEOUT = 120000
+PacForceSwitch = cg.global_ns.class_(
+    "PacForceSwitch", switch.Switch, cg.Component
+)
 
 DEFAULT_CLIMATE_MODES = ["AUTO", "COOL", "HEAT", "DRY", "FAN_ONLY", "HEAT_COOL"]
 DEFAULT_FAN_MODES = ["AUTO", "MIDDLE", "QUIET", "LOW", "MEDIUM", "HIGH"]
@@ -437,6 +442,12 @@ HVAC_OPTION_SWITCH_SCHEMA = switch.switch_schema(HVACOptionSwitch).extend(
     {cv.GenerateID(CONF_ID): cv.declare_id(HVACOptionSwitch)}
 )
 
+PAC_DISCONNECT_SWITCH_SCHEMA = switch.switch_schema(
+    PacForceSwitch,
+).extend({cv.GenerateID(CONF_ID): cv.declare_id(PacForceSwitch)}).extend(
+    cv.COMPONENT_SCHEMA
+)
+
 HARDWARE_SETTING_ITEM_SCHEMA = select.select_schema(
     HardwareSettingSelect, entity_category=ENTITY_CATEGORY_CONFIG
 ).extend(
@@ -458,6 +469,12 @@ HARDWARE_SETTING_SCHEMA = cv.Schema(
 )
 
 def _final_validate(config):
+    if CONF_PAC_DISCONNECT_SWITCH in config and CONF_UART_PAC not in config:
+        raise cv.Invalid(
+            f"'{CONF_PAC_DISCONNECT_SWITCH}' requires '{CONF_UART_PAC}'",
+            path=[CONF_PAC_DISCONNECT_SWITCH],
+        )
+
     if CONF_HA_HEARTBEAT_TIMEOUT in config and CONF_HA_HEARTBEAT_SOURCE not in config:
         raise cv.Invalid(
             f"'{CONF_HA_HEARTBEAT_TIMEOUT}' requires '{CONF_HA_HEARTBEAT_SOURCE}'",
@@ -470,6 +487,33 @@ def _final_validate(config):
         raise cv.Invalid(
             f"'{CONF_HA_HEARTBEAT_SOURCE}' requires either the 'api' or 'mqtt' component to be enabled.",
             path=[CONF_HA_HEARTBEAT_SOURCE],
+        )
+
+    if CONF_UART_PAC not in config:
+        return config
+
+    hp_id = config[CONF_UART_ID].id
+    pac_id = config[CONF_UART_PAC].id
+
+    # 1. Must be two distinct UART components
+    if hp_id == pac_id:
+        raise cv.Invalid(
+            f"'{CONF_UART_PAC}' must reference a different UART than "
+            f"'{CONF_UART_ID}' (both are '{hp_id}')",
+            path=[CONF_UART_PAC],
+        )
+
+    # 2. Must not share pins (a shared RX would feed both parsers the same bytes)
+    hp_tx, hp_rx = get_uart_pins_from_config(full_config, hp_id)
+    pac_tx, pac_rx = get_uart_pins_from_config(full_config, pac_id)
+    hp_pins = {pin for pin in (hp_tx, hp_rx) if pin != -1}
+    pac_pins = {pin for pin in (pac_tx, pac_rx) if pin != -1}
+    shared = hp_pins & pac_pins
+    if shared:
+        raise cv.Invalid(
+            f"'{CONF_UART_PAC}' shares pin(s) {sorted(shared)} with "
+            f"'{CONF_UART_ID}'",
+            path=[CONF_UART_PAC],
         )
 
     return config
@@ -646,10 +690,12 @@ CONFIG_SCHEMA = (
                     ),
                 }
             ),
+            cv.Optional(CONF_UART_PAC): cv.All(cv.only_on_esp32, cv.use_id(uart.UARTComponent)),
             # Home Assistant availability: a text sensor whose updates count as "Home Assistant is alive",
             # and how long it may stay silent. Without a heartbeat the API/MQTT connection check is used alone.
             cv.Optional(CONF_HA_HEARTBEAT_SOURCE): cv.use_id(text_sensor.TextSensor),
             cv.Optional(CONF_HA_HEARTBEAT_TIMEOUT): cv.update_interval,
+            cv.Optional(CONF_PAC_DISCONNECT_SWITCH): PAC_DISCONNECT_SWITCH_SCHEMA,
         }
     )
     .extend(cv.COMPONENT_SCHEMA)
@@ -976,6 +1022,14 @@ def to_code(config):
         yield cg.register_component(hp_connection_sensor_, conf)
         cg.add(var.set_hp_uptime_connection_sensor(hp_connection_sensor_))
 
+    if CONF_UART_PAC in config:
+        pac_conf = config[CONF_UART_PAC]
+        pac_uart = yield cg.get_variable(pac_conf)
+        cg.add(var.set_pac_uart(pac_uart))
+        cg.add(pac_uart.set_data_bits(8))
+        cg.add(pac_uart.set_parity(UARTParityOptions.UART_CONFIG_PARITY_EVEN))
+        cg.add(pac_uart.set_stop_bits(1))
+
     if CONF_HA_HEARTBEAT_SOURCE in config:
         heartbeat_source = yield cg.get_variable(config[CONF_HA_HEARTBEAT_SOURCE])
         cg.add(var.set_ha_heartbeat_source(heartbeat_source))
@@ -983,6 +1037,12 @@ def to_code(config):
         cg.add(var.set_ha_heartbeat_timeout(config[CONF_HA_HEARTBEAT_TIMEOUT]))
     elif CONF_HA_HEARTBEAT_SOURCE in config:
         cg.add(var.set_ha_heartbeat_timeout(HA_HEARTBEAT_DEFAULT_TIMEOUT))
+
+    if CONF_PAC_DISCONNECT_SWITCH in config:
+        pac_disconnect_switch = yield switch.new_switch(config[CONF_PAC_DISCONNECT_SWITCH])
+        # registered so its setup() applies restore_mode
+        yield cg.register_component(pac_disconnect_switch, config[CONF_PAC_DISCONNECT_SWITCH])
+        cg.add(var.set_pac_disconnect_switch(pac_disconnect_switch))
 
     if CONF_HARDWARE_SETTINGS in config:
         hw_config = config[CONF_HARDWARE_SETTINGS]

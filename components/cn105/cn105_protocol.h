@@ -321,6 +321,76 @@ inline bool latch_stale(bool already_stale, bool fresh_by_age) {
     return already_stale || !fresh_by_age;
 }
 
+/// Request codes the ESP polls, and therefore can answer for the upstream controller.
+inline constexpr uint8_t kPacCacheableCodes[] = {0x02, 0x03, 0x04, 0x06, 0x09, 0x42, 0x20, 0x22};
+inline constexpr int kPacCacheSlotCount = sizeof(kPacCacheableCodes) / sizeof(kPacCacheableCodes[0]);
+
+/// @return slot index for `code`, or -1 if the code is not cacheable.
+inline int pac_cache_index_for_code(uint8_t code) {
+    for (int slot_index = 0; slot_index < kPacCacheSlotCount; slot_index++) {
+        if (kPacCacheableCodes[slot_index] == code) {
+            return slot_index;
+        }
+    }
+    return -1;
+}
+
+/// Function settings GET code whose cached reply a function SET makes stale:
+/// 0x1F (part 1) -> 0x20, 0x21 (part 2) -> 0x22.
+/// @return the GET code, or 0 if `set_code` is not a function settings SET.
+inline uint8_t functions_get_code_for_set(uint8_t set_code) {
+    switch (set_code) {
+    case 0x1F: return 0x20;
+    case 0x21: return 0x22;
+    default: return 0;
+    }
+}
+
+/// True when a cached reply is too old to serve to the controller (the ESP then stays silent).
+/// A reply expires once it is older than `floor_ms`, or than two poll intervals if that is longer:
+/// the cache is refreshed once per poll cycle, so with a long update_interval a fixed floor would
+/// make every entry look stale.
+/// Unsigned subtraction keeps the age correct across millis() rollover. The limit is computed in
+/// 64 bits, so a huge update_interval means "never expires" instead of overflowing.
+/// @param cached_ms           When the reply was cached.
+/// @param update_interval_ms  The poll interval.
+inline bool pac_cache_expired(uint32_t cached_ms, uint32_t now_ms, uint32_t update_interval_ms, uint32_t floor_ms) {
+    const uint64_t two_intervals = static_cast<uint64_t>(update_interval_ms) * 2;
+    const uint64_t max_age_ms = std::max<uint64_t>(floor_ms, two_intervals);
+    return static_cast<uint64_t>(now_ms - cached_ms) > max_age_ms;
+}
+
+/// True for the function settings GET codes (0x20, 0x22). Their cached replies never expire.
+inline bool is_function_settings_get_code(uint8_t code) {
+    return code == functions_get_code_for_set(0x1F) || code == functions_get_code_for_set(0x21);
+}
+
+/// What the ESP does with a frame from the upstream controller before looking at its command.
+enum class PacFrameGate : uint8_t {
+    SERVE,                   // handle it (answer locally)
+    DROP_DISCONNECT_FORCED,  // `pac_disconnect_switch` is on: the controller is isolated
+    DROP_HP_NOT_CONNECTED,   // the heat pump session is not established yet
+};
+
+/// Gate for every upstream frame, CONNECT (0x5A / 0x5B) included.
+///
+/// The controller is held off until the ESP's own heat pump session is fully established, i.e.
+/// after the standard handshake AND the installer handshake (or its timeout), and again after a reconnect.
+/// If a controller CONNECT were answered earlier, the ESP could not yet tell whether
+/// the unit supports installer mode, so the controller could end up in a user session on a unit
+/// that would have given it an installer session, and then talk to the heat pump successfully
+/// before it ever retries. Unanswered, it retries its CONNECT and gets the right answer.
+/// The same gate applies while the ESP reconnects to the heat pump.
+inline PacFrameGate pac_frame_gate(bool disconnect_forced, bool hp_session_established) {
+    if (disconnect_forced) {
+        return PacFrameGate::DROP_DISCONNECT_FORCED;
+    }
+    if (!hp_session_established) {
+        return PacFrameGate::DROP_HP_NOT_CONNECTED;
+    }
+    return PacFrameGate::SERVE;
+}
+
 /// True when a queued user change is too old to still be sent.
 /// Unsigned subtraction keeps this correct across millis() rollover.
 inline bool is_wanted_settings_expired(uint32_t changed_ms, uint32_t now_ms, uint32_t max_age_ms) {

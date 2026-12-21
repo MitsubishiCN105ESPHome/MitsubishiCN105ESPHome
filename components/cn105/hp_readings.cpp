@@ -154,6 +154,9 @@ void CN105Climate::getDataFromResponsePacket() {
         ESP_LOGD("Decoder", "Ignoring data reply 0x%02X: no request is waiting for it", code);
         return;
     }
+    // keep the last good reply per request code (for the PAC). Only a reply that a request was waiting
+    // for: a late or duplicate one must not be served to the controller as fresh data.
+    this->cacheInfoResponse();
     // The settings read that starts a functions write is not a poll request: the scheduler knows 0x02
     // and would drop its reply as a duplicate, so it is handled by the claim it completes.
     if (*completed_kind == cn105::BusRequestKind::FUNCTIONS_SAVE_POWER) {
@@ -269,6 +272,7 @@ void CN105Climate::onHandshakeEvent(cn105::HandshakeEvent event) {
         ESP_LOGI(LOG_CONN_TAG, "--> %s replied: installer session active (0x%02X)! <--",
             this->profile_->name(),
             this->parser_.command());
+        this->cacheInstallerConnectReply();
         break;
     case HandshakeEvent::UNEXPECTED_STANDARD:
         ESP_LOGW(LOG_CONN_TAG, "Ignoring stray standard handshake reply (0x7A) from %s: no CONNECT (0x5A) pending", this->profile_->name());

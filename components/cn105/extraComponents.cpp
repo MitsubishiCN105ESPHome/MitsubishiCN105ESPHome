@@ -336,3 +336,16 @@ void CN105Climate::add_hardware_setting(HardwareSettingSelect* setting) {
         this->requestFunctionsWrite();
         });
 }
+
+void CN105Climate::set_pac_uart(uart::UARTComponent* pac_uart) {
+    this->pac_uart_ = pac_uart;
+}
+
+void CN105Climate::set_pac_disconnect_switch(PacForceSwitch* disconnect_switch_) {
+    this->pac_disconnect_switch_ = disconnect_switch_;
+    // The initial state comes from the switch's restore_mode in its setup().
+    this->pac_disconnect_switch_->setCallbackFunction([this](bool state) {
+        this->pac_disconnect_forced_ = state;
+        ESP_LOGI("PAC", "Forced PAC disconnect %s", state ? "requested" : "released");
+    });
+}

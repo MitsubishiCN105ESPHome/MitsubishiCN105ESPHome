@@ -246,11 +246,11 @@ The `remote_temperature_timeout` setting allows the unit to revert back to the i
 
 `debounce_delay` adds a small delay to the command processing to account for some HomeAssistant buttons that may send repeat commands too quickly. A shorter value creates a more responsive UI, a longer value protects against repeat commands. (See https://github.com/MitsubishiCN105ESPHome/MitsubishiCN105ESPHome/issues/21)
 
-`connection_bootstrap_delay` delays the initial CN105 UART connection sequence (UART init + CONNECT handshake) **after boot**, to ensure the OTA log stream has time to attach. This is useful when troubleshooting cold-boot issues remotely: without a delay, the very first connection logs can be missed because the log client connects a few seconds after reboot. While this delay is active, the component will **not start communication cycles** until the heatpump replies with the connection success packet.
+`connection_bootstrap_delay` (default `10s`) is the time the component waits after boot before it starts the initial CN105 UART connection sequence (UART init + CONNECT handshake), to ensure the OTA log stream has time to attach. The delay is measured from the component's `setup()` (at boot), not from the moment WiFi connects, and it is not restarted when WiFi comes up: with `60s` and WiFi connected after 8 s, the connection starts about 60 s after boot. See `wifi_wait_timeout` below for how the two options interact. This is useful when troubleshooting cold-boot issues remotely: without a delay, the very first connection logs can be missed because the log client connects a few seconds after reboot. While this delay is active, the component will **not start communication cycles** until the heatpump replies with the connection success packet.
 
 Recommended: start with `10s` and increase (e.g., `30s`) if you still miss early logs.
 
-`wifi_wait_timeout` (default `120s`) is the longest the CN105 connection is held back while WiFi is down, counted from boot. If WiFi comes up, the connection starts once `connection_bootstrap_delay` has passed. If WiFi is still down when the timeout expires, the component connects at once and skips that delay, since no OTA log stream can attach without WiFi anyway. The heat pump handshake itself does not need WiFi. Set `0s` to never wait for WiFi, for example when the unit must keep working without WiFi or Home Assistant.
+`wifi_wait_timeout` (default `120s`) is the longest the CN105 connection is held back while WiFi is down, counted from boot. If WiFi comes up in time, the connection starts once `connection_bootstrap_delay` has passed (counted from boot, as above). If WiFi is still down when the timeout expires, the component connects at once and skips that delay, since no OTA log stream can attach without WiFi anyway. With `0s` the component does not wait for WiFi at all: it connects once `connection_bootstrap_delay` has passed, whether or not WiFi is up. Use `0s` when the unit must keep working without WiFi or Home Assistant, and lower `connection_bootstrap_delay` if the connection has to start sooner. The heat pump handshake itself does not need WiFi.
 
 `installer_mode` enables an extended CN105 connection handshake (CONNECT command `0x5B`) **after** a successful standard handshake (`0x5A`). Some indoor units (notably some ducted SEZ variants) may require this to unlock installer/service privileges so that Function Settings (ISU / `hardware_settings`) return real values instead of `0`. Default is `false` for maximum compatibility. The sequence is:
 
@@ -296,7 +296,7 @@ climate:
     debounce_delay: 100ms
     # Delay the initial UART/CONNECT bootstrap to avoid missing early OTA logs
     connection_bootstrap_delay: 30s
-    # Longest wait for WiFi at boot before connecting to the heat pump anyway (default 120s, 0s = don't wait)
+    # Longest wait for WiFi at boot before connecting to the heat pump anyway (default 120s). 0s = don't wait for WiFi: connect after connection_bootstrap_delay
     wifi_wait_timeout: 120s
     # Optional: use extended CONNECT handshake (0x5B) for installer/service privileges
     installer_mode: false

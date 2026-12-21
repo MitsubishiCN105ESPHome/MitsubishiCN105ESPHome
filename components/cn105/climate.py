@@ -577,7 +577,7 @@ CONFIG_SCHEMA = (
                 cv.update_interval
             ),
             # Longest wait for WiFi at boot before connecting to the heat pump anyway,
-            # counted from boot. 0s = do not wait.
+            # counted from boot. 0s = bypass WiFi wait, skip to grace delay.
             cv.Optional(CONF_WIFI_WAIT_TIMEOUT, default="120s"): cv.positive_time_period_milliseconds,
             cv.Optional(CONF_INSTALLER_MODE, default=False): cv.boolean,
             cv.Optional(CONF_LOSSNAY, default=False): cv.boolean,

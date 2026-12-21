@@ -146,13 +146,13 @@ void CN105Climate::maybe_start_connection_() {
     switch (state_) {
         case DriverState::BOOT: {
 #ifdef USE_WIFI
-            if (wifi::global_wifi_component != nullptr && !wifi::global_wifi_component->is_connected()) {
+            if (this->wifi_wait_timeout_ms_ != 0 && wifi::global_wifi_component != nullptr && !wifi::global_wifi_component->is_connected()) {
                 this->transition_to_(DriverState::WAIT_WIFI);
                 ESP_LOGI(LOG_CONN_TAG, "Bootstrap: waiting for WiFi before UART init and CONNECT (max %" PRIu32 "ms)", this->wifi_wait_timeout_ms_);
                 return;
             }
 #endif
-            // WiFi ready (or no WiFi) — check grace delay
+            // WiFi ready, wait is zero, or no WiFi — check grace delay
             this->transition_to_(DriverState::WAIT_GRACE);
             ESP_LOGI(LOG_CONN_TAG, "Bootstrap: grace delay %" PRIu32 "ms to let the OTA log stream attach", this->conn_bootstrap_delay_ms_);
             return;

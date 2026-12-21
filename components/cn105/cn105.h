@@ -520,7 +520,7 @@ namespace esphome {
         DriverState state_ = DriverState::BOOT;
         uint32_t boot_ms_ = 0;
         uint32_t conn_bootstrap_delay_ms_{ 10000 };  // par défaut 10s
-        // Longest wait for WiFi before connecting to the heat pump anyway (0 = do not wait).
+        // Longest wait for WiFi before connecting to the heat pump anyway (0 = bypass WiFi wait, skip to grace delay).
         // Counted from boot; the grace delay above still applies.
         uint32_t wifi_wait_timeout_ms_{ 120000 };
 

@@ -131,7 +131,9 @@ namespace esphome {
         void set_remote_temperature_margin(float margin);
 
         void set_pac_uart(uart::UARTComponent* pac_uart);
+        void set_pac_passthrough_switch(PacForceSwitch* passthrough_switch);
         void set_pac_disconnect_switch(PacForceSwitch* disconnect_switch);
+        void set_pac_passthrough_sensor(esphome::binary_sensor::BinarySensor* sensor);
 
         //sensor::Sensor* compressor_frequency_sensor;
         binary_sensor::BinarySensor* iSee_sensor_ = nullptr;
@@ -157,7 +159,9 @@ namespace esphome {
         uint32_t hardware_settings_interval_ms_{ 86400000 };  // Default 24h
         bool compressor_frequency_report_when_idle_{ false };
         bool compressor_frequency_report_when_idle_warning_shown_{ false };
+        PacForceSwitch* pac_passthrough_switch_ = nullptr;
         PacForceSwitch* pac_disconnect_switch_ = nullptr;
+        binary_sensor::BinarySensor* pac_passthrough_sensor_ = nullptr;
 
         // The value of the code and value for the functions set.
         int functions_code_;
@@ -352,6 +356,10 @@ namespace esphome {
 #endif
 #endif
 
+        void set_pac_passthrough_timeout(uint32_t timeout_ms) { this->pac_passthrough_timeout_ms_ = timeout_ms; }
+        void set_pac_block_functions_set(bool block) { this->pac_block_functions_set_ = block; }
+        bool is_pac_passthrough() const { return this->pac_passthrough_active_; }
+
         void set_ha_heartbeat_source(esphome::text_sensor::TextSensor* heartbeat_source);
         void set_ha_heartbeat_timeout(uint32_t timeout_ms) { this->ha_heartbeat_timeout_ms_ = timeout_ms; }
         // stamps the heartbeat; called by the source callback
@@ -391,8 +399,13 @@ namespace esphome {
 
         bool processInputPac(void);
         void processPacFrame();
+        void updatePacPassthroughState();
         // Latches the staleness of the PAC timestamps before their 32-bit age wraps (see latch_stale())
         void sweepStalePacTimestamps(uint32_t now_ms);
+        void enterPacPassthrough();
+        void dropRemoteTemperatureOnHaLoss(uint32_t now_ms);
+        void exitPacPassthrough();
+        void dropPendingHaCommands();
         void cacheInfoResponse();
         void sendPacFrame(uint8_t cmd, const uint8_t* payload, uint8_t len);
         void replyPacConnect();
@@ -401,7 +414,14 @@ namespace esphome {
         void replyCachedInfo(uint8_t code);
         void invalidatePacCacheEntry(uint8_t code);
         void replyPacSetAck();
+        bool forwardPacFrameToHp();
+        bool relayHpFrameToPac();
+        void snoopPassthroughReply();
         void logPacSet(const uint8_t* payload, int len);
+        void publishPacPassthroughState();
+        void checkPacPassthroughHealth();
+        void sendRemoteTemperatureDuringPassthrough();
+        bool isBusQuietForPassthroughEntry();
 
         bool isHomeAssistantAvailable(uint32_t now_ms) const;
         // Tracks Home Assistant availability on every loop pass (when something uses it) and logs changes
@@ -556,7 +576,8 @@ namespace esphome {
         uint32_t boot_ms_ = 0;
         uint32_t conn_bootstrap_delay_ms_{ 10000 };  // par défaut 10s
         // Longest wait for WiFi before connecting to the heat pump anyway (0 = bypass WiFi wait, skip to grace delay).
-        // Counted from boot; the grace delay above still applies.
+        // Counted from boot. If WiFi comes up in time, the grace delay above (also counted from boot)
+        // still applies; if the timeout expires with WiFi still down, the grace delay is skipped.
         uint32_t wifi_wait_timeout_ms_{ 120000 };
 
         bool power_unit_is_btu_{ false };  // true = la PAC envoie en BTU/s (conversion ×3600/1055.056 ≈ ×3.412)
@@ -655,14 +676,27 @@ namespace esphome {
         // The replies served to the upstream controller in normal mode (see pac_response_cache.h)
         cn105_protocol::PacResponseCache pac_cache_;
 
+        bool pac_passthrough_active_ = false;
+        bool pac_passthrough_forced_ = false;
         bool pac_disconnect_forced_ = false;
-        // set when something needs to know whether Home Assistant is available (the heartbeat source)
+        uint32_t pac_passthrough_timeout_ms_ = cn105_protocol::kPacDefaultPassthroughTimeoutMs;
+        bool pac_block_functions_set_ = true;
+        // set when something needs to know whether Home Assistant is available (heartbeat source, PAC UART)
         bool ha_availability_tracked_ = false;
         bool ha_ok_ = false;
+        // the remote temperature was already dropped for the current Home Assistant outage
+        bool ha_loss_temp_dropped_ = false;
         uint32_t ha_change_ms_ = 0;
+        // a controller function SET reached the heat pump; re-read functions on exit
+        bool pac_functions_changed_ = false;
+        uint8_t pac_unanswered_forward_count_ = 0;
         static constexpr uint8_t INSTALLER_CONNECT_REPLY_MAX_LEN = 32;
         uint8_t installer_connect_reply_[INSTALLER_CONNECT_REPLY_MAX_LEN] = {};
         uint8_t installer_connect_reply_len_ = 0;
+        // last remote temperature (0x41/0x07) from the controller, 0 = internal sensor
+        float pac_remote_temp_ = 0;
+        uint32_t pac_remote_temp_ms_ = 0;
+        static constexpr uint8_t PAC_MAX_UNANSWERED_FORWARDS = 3;
 
         // UINT32_MAX = heartbeat not required
         uint32_t ha_heartbeat_timeout_ms_ = UINT32_MAX;

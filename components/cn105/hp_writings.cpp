@@ -386,7 +386,8 @@ bool CN105Climate::sendRemoteTemperaturePacket(float temperature) {
         return false;
     }
 
-    if (!this->bus_gate_.begin(cn105::BusRequestKind::SET_REMOTE_TEMPERATURE, cn105::BusExpectedResponse::ACK, now)) {
+    if (!this->bus_gate_.begin(cn105::BusRequestKind::SET_REMOTE_TEMPERATURE, cn105::BusExpectedResponse::ACK, now,
+            cn105::BusGate::own_request_timeout_ms(this->is_pac_passthrough()))) {
         ESP_LOGW(LOG_REMOTE_TEMP, "Not sending remote temperature: another request is waiting for its reply");
         shouldSendExternalTemperature_ = true;
         return false;
@@ -406,7 +407,9 @@ bool CN105Climate::sendRemoteTemperaturePacket(float temperature) {
 
     ESP_LOGD(LOG_REMOTE_TEMP, "Sending remote temperature packet... -> %.1f%s",
         temperature, temp_changed ? " (changed)" : " (keep-alive)");
-    if (!writePacket(packet, PACKET_LEN)) {
+    // In passthrough the heat pump is only addressed every keep-alive interval, which can
+    // exceed isHeatpumpConnectionActive()'s window, and that check would trigger a reconnect.
+    if (!writePacket(packet, PACKET_LEN, !this->is_pac_passthrough())) {
         ESP_LOGW(LOG_REMOTE_TEMP, "Not sending remote temperature, keeping them queued");
         this->shouldSendExternalTemperature_ = true;
         return false;

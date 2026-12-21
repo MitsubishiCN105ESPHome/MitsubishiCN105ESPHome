@@ -133,6 +133,10 @@ static const char* AUTO_SUB_MODE_MAP[7] = { "AUTO_OFF", "AUTO_COOL", "AUTO_HEAT"
 
 static const int TIMER_INCREMENT_MINUTES = 10;
 
+// Type byte (first payload byte) of a 0x41 SET packet that carries a remote temperature.
+// Named like FUNCTIONS_SET_PART1/2 below; not to be confused with LOG_REMOTE_TEMP (a log tag).
+static const uint8_t SET_TYPE_REMOTE_TEMPERATURE = 0x07;
+
 static const uint8_t FUNCTIONS_SET_PART1 = 0x1F;
 static const uint8_t FUNCTIONS_GET_PART1 = 0x20;
 static const uint8_t FUNCTIONS_SET_PART2 = 0x21;

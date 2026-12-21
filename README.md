@@ -28,6 +28,7 @@ The benefits include fully local control over your heat pump system, without rel
 - Byte-by-byte reading within the loop() function ensures no data loss or lag, as the component continuously reads without blocking ESPHome.
 - UART writes are followed by non-blocking reads. The responses are accumulated byte-by-byte in the loop() method and processed when complete, allowing command stacking without delays for a more responsive UI.
 - Support for Lossnay heat recovery ventilation systems
+- Optional PAC passthrough (ESP32 only): sit between the heat pump and an existing CN105 controller, and hand the bus back to that controller if Home Assistant becomes unavailable. See [docs/pac-passthrough.md](docs/pac-passthrough.md).
 
 ### Retained Features
 
@@ -1235,6 +1236,7 @@ If any of steps 1 to 4 fails, the whole sequence is tried again after the next p
   - the restore is not queued and not retried. Writes on the bus are strictly sequential (send, wait for the reply or timeout, send the next), so the bus is always free when the restore is due. If it ever is not, that is a sequencing bug: an error starting with `BUG:` is logged (`... unit may be left powered off`) and nothing is sent. See the bus discipline notes in `components/cn105/bus_gate.h` before changing a sender.
   - it only restores the *power-off* case. Other side effects of a functions access are not corrected.
   - it has no effect when no functions access happens (no `hardware_settings`, and the get/set buttons are never pressed).
+  - it covers only the ESP's own functions accesses. With [PAC passthrough](docs/pac-passthrough.md), function reads and writes made by the upstream controller are relayed untouched: restoring the power after them is the controller's job. The saved power is discarded when passthrough starts and ends, so a power change made by the controller is never overridden.
 
 To turn it on:
 
@@ -1372,6 +1374,40 @@ climate:
             1: "ON (Default)"
             2: "OFF"
 ```
+
+## PAC passthrough (dual UART)
+
+On ESP32 boards, the ESP can sit **between the heat pump and an existing CN105 controller** (for example a wired thermostat). Normally Home Assistant, through the ESP, controls the heat pump. If Home Assistant becomes unavailable, the ESP hands the bus to the original controller so the unit keeps working, then takes control back and resynchronises when Home Assistant returns.
+
+This needs a second UART, a second level shifter, and a few extra options under the `cn105` climate platform:
+
+```yaml
+uart:
+  - id: HP_UART
+    baud_rate: 2400
+    tx_pin: GPIO21
+    rx_pin: GPIO25
+  - id: PAC_UART
+    baud_rate: 2400
+    tx_pin: GPIO19
+    rx_pin: GPIO22
+
+climate:
+  - platform: cn105
+    id: hp
+    name: Climate Control
+    uart_id: HP_UART
+    uart_pac: PAC_UART
+    pac_passthrough_timeout: 60s
+    # pac_block_functions_set: false   # default true; false forwards the controller's function SETs
+    pac_passthrough_switch:
+      name: PAC Passthrough
+    pac_passthrough_sensor:
+      name: PAC Passthrough Active
+```
+
+> [!NOTE]
+> See [docs/pac-passthrough.md](docs/pac-passthrough.md) for wiring, all options, the Home Assistant heartbeat setup, behavior in each mode, and troubleshooting.
 
 ## Experimental Features
 

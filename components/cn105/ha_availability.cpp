@@ -12,8 +12,8 @@ using namespace esphome;
 // Two signals are combined (see isHomeAssistantAvailable()):
 //   1. the transport (API or MQTT) is connected, and
 //   2. if a heartbeat source is configured, it has updated recently.
-// The result is tracked on every loop pass, but only when something uses it (a heartbeat source), and
-// every change is logged.
+// The result is tracked on every loop pass, but only when something uses it (a heartbeat source, or the
+// PAC passthrough), and every change is logged. See docs/pac-passthrough.md ("Home Assistant availability").
 static const char* const HA_TAG = "HA";
 
 void CN105Climate::set_ha_heartbeat_source(esphome::text_sensor::TextSensor* heartbeat_source) {

@@ -9,7 +9,7 @@
 /// A reply that does not match the outstanding request is stray and must be ignored.
 /// The reply timeout is long enough that a request still outstanding after it is assumed
 /// lost: late replies are not handled. Measured heat pump replies take 214 to 224 ms against
-/// a 2000 ms timeout.
+/// a 2000 ms timeout (500 ms for passthrough forwards).
 ///
 /// BUS DISCIPLINE (read this before changing any sender, sequence or handler)
 ///
@@ -20,7 +20,11 @@
 /// - Who writes: the poll cycle (the RequestScheduler sends one request, then the next one when its
 ///   reply or soft timeout arrives), or loop() when no cycle is running (pending settings, run states,
 ///   functions write). loop() only starts a write when `!isCycleRunning() && bus_idle`. The remote
-///   temperature is sent at the end of a cycle, or after a cycle timeout. The handshake packets are
+///   temperature is sent at the end of a cycle, or after a cycle timeout. In PAC passthrough the poll
+///   cycle and loop() write nothing: the writers are forwardPacFrameToHp() (a controller request, claimed
+///   as PASSTHROUGH_FORWARD with the shorter forward timeout) and sendRemoteTemperatureDuringPassthrough()
+///   (only while the bus is idle). Passthrough is entered only at a quiet moment (bus idle, no cycle,
+///   functions write or power restore in flight) and left only while the bus is idle. The handshake packets are
 ///   the only writes that do not claim the bus: they run before a session exists.
 ///   (The scheduler claims for its next request only after RESPONSE_GAP_MS, so the bus is idle during
 ///   that gap. This is safe only because nothing else writes while a cycle is running.)
@@ -56,6 +60,7 @@ enum class BusRequestKind : uint8_t {
     FUNCTIONS_READ_PART1,   // 0x20 inside a functions write (not the poll cycle's read)
     FUNCTIONS_READ_PART2,   // 0x22 inside a functions write
     FUNCTIONS_RESTORE_POWER,
+    PASSTHROUGH_FORWARD,
 };
 
 enum class BusExpectedResponse : uint8_t {
@@ -72,11 +77,22 @@ enum class BusResponse : uint8_t {
 class BusGate {
 public:
     static constexpr uint32_t kReplyTimeoutMs = 2000;
+    static constexpr uint32_t kForwardedRequestTimeoutMs = 500;
     /// "Any reply of the expected type" (ACKs carry no identity).
     static constexpr uint16_t kAnyCode = UINT16_MAX;
 
+    /// Reply timeout for a request the ESP sends on its own behalf (for example its remote temperature
+    /// packet). In passthrough it holds the bus, so the controller's requests are refused while it is
+    /// outstanding: it must give up before the controller's retry interval, like a forward does.
+    static constexpr uint32_t own_request_timeout_ms(bool passthrough_active) {
+        return passthrough_active ? kForwardedRequestTimeoutMs : kReplyTimeoutMs;
+    }
+
     /// Claim the bus for one request.
     /// @param timeout_ms  How long to wait for the reply before treating the request as lost.
+    ///                    Passthrough forwards use kForwardedRequestTimeoutMs, which is shorter than
+    ///                    the controller's own retry interval (about 650 ms), so a retry after a lost
+    ///                    reply finds the bus free instead of being rejected as pipelined.
     /// @return false when another request is still waiting for its reply.
     bool begin(BusRequestKind kind, BusExpectedResponse expected_response, uint32_t now_ms,
                uint32_t timeout_ms = kReplyTimeoutMs, uint16_t expected_code = kAnyCode) {

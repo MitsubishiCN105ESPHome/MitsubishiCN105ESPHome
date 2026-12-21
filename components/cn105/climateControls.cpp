@@ -63,6 +63,13 @@ void logCheckWantedSettingsMutex(wantedHeatpumpSettings& settings) {
 
 }
 void CN105Climate::controlDelegate(const esphome::climate::ClimateCall& call) {
+    if (this->is_pac_passthrough()) {
+        ESP_LOGD("control", "Ignoring command: PAC passthrough is active");
+        // snap the UI back to the real state
+        this->publish_state();
+        return;
+    }
+
     ESP_LOGD("control", "espHome control() interface method called...");
     bool updated = false;
 

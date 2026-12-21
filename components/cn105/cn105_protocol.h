@@ -305,6 +305,22 @@ inline bool is_temp_byte_unused(uint8_t data11) {
     return data11 == 0x80;
 }
 
+/// Whether the Home Assistant heartbeat requirement is currently satisfied.
+/// Unsigned subtraction keeps this correct across millis() rollover.
+inline bool is_ha_heartbeat_fresh(uint32_t last_heartbeat_ms, uint32_t now_ms, uint32_t timeout_ms) {
+    return (timeout_ms == UINT32_MAX) || ((now_ms - last_heartbeat_ms) < timeout_ms);
+}
+
+/// Latch a staleness verdict so that it cannot revert by itself.
+///
+/// An age computed as `now - then` is correct across millis() rollover, but only for ages below
+/// 2^32 ms (about 49.7 days). A timestamp that nobody refreshed would look recent again after that.
+/// The owner therefore evaluates the age on every loop pass and latches the first "stale" verdict
+/// with this function. Only a new timestamp (a heartbeat, a reply) clears the latch.
+inline bool latch_stale(bool already_stale, bool fresh_by_age) {
+    return already_stale || !fresh_by_age;
+}
+
 /// True when a queued user change is too old to still be sent.
 /// Unsigned subtraction keeps this correct across millis() rollover.
 inline bool is_wanted_settings_expired(uint32_t changed_ms, uint32_t now_ms, uint32_t max_age_ms) {

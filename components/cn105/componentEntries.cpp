@@ -62,6 +62,8 @@ void CN105Climate::loop() {
     this->maybe_start_connection_();
 
     this->checkBusTimeout();
+    // keeps ha_ok_ up to date (only when something uses it)
+    this->updateHaAvailability();
 
     // Inform user about report_when_idle property if not configured, but only if compressor frequency sensor is configured.
     // Wait for UART to be ready so log messages appear via OTA update.

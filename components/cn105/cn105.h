@@ -346,6 +346,10 @@ namespace esphome {
 #endif
 #endif
 
+        void set_ha_heartbeat_source(esphome::text_sensor::TextSensor* heartbeat_source);
+        void set_ha_heartbeat_timeout(uint32_t timeout_ms) { this->ha_heartbeat_timeout_ms_ = timeout_ms; }
+        // stamps the heartbeat; called by the source callback
+        void ha_heartbeat();
 
     protected:
         // HeatPump object using the underlying Arduino library.
@@ -373,6 +377,10 @@ namespace esphome {
         void processCommand();
 
         uint8_t checkSum(uint8_t bytes[], int len);
+
+        bool isHomeAssistantAvailable(uint32_t now_ms) const;
+        // Tracks Home Assistant availability on every loop pass (when something uses it) and logs changes
+        void updateHaAvailability();
 
         const char* getModeSetting();
         const char* getPowerSetting();
@@ -614,5 +622,17 @@ namespace esphome {
         // Write a settings packet that sets the power and nothing else, right now (not queued)
         void writeFunctionsPowerRestore(const char* power);
         void onFunctionsSavePowerReply();
+
+        // set when something needs to know whether Home Assistant is available (the heartbeat source)
+        bool ha_availability_tracked_ = false;
+        bool ha_ok_ = false;
+        uint32_t ha_change_ms_ = 0;
+
+        // UINT32_MAX = heartbeat not required
+        uint32_t ha_heartbeat_timeout_ms_ = UINT32_MAX;
+        // UINT32_MAX ensures heartbeat isn't timed out on startup
+        uint32_t last_ha_heartbeat_ms_ = UINT32_MAX;
+        // latched once the heartbeat is older than ha_heartbeat_timeout_ms_; cleared by the next heartbeat
+        bool ha_heartbeat_stale_ = false;
     };
 }

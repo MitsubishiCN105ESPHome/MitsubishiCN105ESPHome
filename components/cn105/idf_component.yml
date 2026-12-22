@@ -1,0 +1,12 @@
+description: Portable Mitsubishi CN105 protocol helpers and UART frame parser
+license: BSD-2-Clause
+files:
+  exclude:
+    - "**/*"
+  include:
+    - CMakeLists.txt
+    - LICENSE
+    - idf_component.yml
+    - cn105_protocol.h
+    - cn105_types.h
+    - frame_parser.h

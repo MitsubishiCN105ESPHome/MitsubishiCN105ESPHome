@@ -56,6 +56,8 @@ public:
     int uptime_starts = 0;            // hp_uptime_connection_sensor_->start() calls
     int reconnects = 0;               // reconnectUART() calls
     std::vector<uint8_t> sent;        // command byte (offset 1) of each frame sent
+    uint32_t baud = 2400;             // the heat pump UART's speed
+    std::vector<uint32_t> connect_bauds;  // speed of each CONNECT sent
     std::vector<HandshakeEvent> events;
     std::vector<bool> connected_at_event;  // connected() when each event fired
     bool fail_installer_write_once = false;  // next 0x5B write reconnects re-entrantly
@@ -74,7 +76,7 @@ public:
         },
         [this](const char* name) { cancel_timeout(name); },
         [this]() { setHeatpumpConnected(true); },
-        [this]() { reconnectUART(); },
+        [this]() { onFirstConnectTimeout(); },
         [this](HandshakeEvent event) {
             events.push_back(event);
             connected_at_event.push_back(connected());
@@ -87,6 +89,7 @@ public:
     void sendFirstConnectionPacket() {
         setHeatpumpConnected(false);
         sent.push_back(CONNECT[1]);  // 0x5A
+        connect_bauds.push_back(baud);
         hs.on_connect_sent();
     }
 
@@ -138,6 +141,15 @@ private:
                 return;
             }
         }
+    }
+
+    // Mirror of the first-connect timeout hook in cn105.cpp
+    void onFirstConnectTimeout() {
+        if (hs.is_auto_baud_enabled()) {
+            baud = ConnectHandshake::next_auto_baud(baud);
+            hs.on_baud_switched();
+        }
+        reconnectUART();
     }
 
     // Mirror of CN105Climate::reconnectUART(): disconnectUART() then CONNECT again.
@@ -723,6 +735,92 @@ TEST(ConnectHandshake, DisconnectKeepsInstallerDeclined) {
     sim.hs.on_disconnect();
 
     EXPECT_TRUE(sim.hs.installer_declined());  // lasts until reboot
+}
+
+// ════════════════════════════════════════════════════════════════
+// Auto-baud: one CONNECT per speed, a short wait after the first, a long one after the second
+// ════════════════════════════════════════════════════════════════
+
+namespace {
+constexpr uint32_t kFirst = ConnectHandshake::kAutoBaudFirstTimeoutMs;
+constexpr uint32_t kSecond = ConnectHandshake::kAutoBaudSecondTimeoutMs;
+constexpr uint32_t kRound = kFirst + kSecond;
+}  // namespace
+
+TEST(AutoBaud, NextBaud) {
+    EXPECT_EQ(ConnectHandshake::next_auto_baud(2400), 9600u);
+    EXPECT_EQ(ConnectHandshake::next_auto_baud(9600), 2400u);
+}
+
+TEST(AutoBaud, ShortWaitThenLongWaitThenBack) {
+    HandshakeSim sim(false);
+    sim.hs.set_auto_baud(true);
+    sim.sendFirstConnectionPacket();
+
+    sim.advance(kFirst - 1);
+    EXPECT_EQ(sim.connect_bauds.size(), 1u);
+    sim.advance(1);
+    EXPECT_EQ(sim.connect_bauds, (std::vector<uint32_t>{2400, 9600}));
+
+    sim.advance(kSecond - 1);
+    EXPECT_EQ(sim.connect_bauds.size(), 2u);
+    sim.advance(1);
+    EXPECT_EQ(sim.connect_bauds, (std::vector<uint32_t>{2400, 9600, 2400}));
+}
+
+TEST(AutoBaud, KeepsAlternatingUntilAnswered) {
+    HandshakeSim sim(false);
+    sim.hs.set_auto_baud(true);
+    sim.sendFirstConnectionPacket();
+
+    sim.advance(3 * kRound - 1);
+
+    EXPECT_EQ(sim.connect_bauds, (std::vector<uint32_t>{2400, 9600, 2400, 9600, 2400, 9600}));
+}
+
+TEST(AutoBaud, ReplyAtEitherSpeedStopsTheCycle) {
+    for (bool second : {false, true}) {
+        HandshakeSim sim(false);
+        sim.hs.set_auto_baud(true);
+        sim.sendFirstConnectionPacket();
+        if (second) sim.advance(kFirst);
+
+        sim.onFrame(0x7a);
+        sim.advance(60000);
+
+        EXPECT_TRUE(sim.connected());
+        EXPECT_EQ(sim.connect_bauds.size(), second ? 2u : 1u);
+        EXPECT_EQ(sim.baud, second ? 9600u : 2400u);
+    }
+}
+
+TEST(AutoBaud, ReconnectTriesTheWorkingSpeedFirst) {
+    HandshakeSim sim(false);
+    sim.hs.set_auto_baud(true);
+    sim.sendFirstConnectionPacket();
+    sim.advance(kFirst);
+    sim.onFrame(0x7a);
+    ASSERT_TRUE(sim.connected());
+    sim.connect_bauds.clear();
+
+    sim.hs.on_disconnect();
+    sim.sendFirstConnectionPacket();
+    sim.advance(kFirst);
+
+    EXPECT_EQ(sim.connect_bauds, (std::vector<uint32_t>{9600, 2400}));
+}
+
+TEST(AutoBaud, InstallerTimeoutDoesNotChangeSpeed) {
+    HandshakeSim sim(true);
+    sim.hs.set_auto_baud(true);
+    sim.sendFirstConnectionPacket();
+    sim.onFrame(0x7a);
+
+    sim.advance(60000);
+
+    EXPECT_TRUE(sim.connected());
+    EXPECT_EQ(sim.baud, 2400u);
+    EXPECT_EQ(sim.sent, (std::vector<uint8_t>{0x5A, 0x5B}));
 }
 
 // ════════════════════════════════════════════════════════════════

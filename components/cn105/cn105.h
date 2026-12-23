@@ -306,6 +306,9 @@ namespace esphome {
             this->handshake_.set_installer_mode(mode && this->profile_->supports(cn105::ProfileFeature::INSTALLER_MODE));
         }
 
+        // Auto-baud: alternate 2400/9600 until the heat pump answers, starting at the UART's baud_rate
+        void set_auto_baud(bool auto_baud) { this->handshake_.set_auto_baud(auto_baud); }
+
         // Unité de puissance brute envoyée par la PAC: false = Watts (défaut), true = BTU/s
         void set_power_unit_is_btu(bool v) { this->power_unit_is_btu_ = v; }
 

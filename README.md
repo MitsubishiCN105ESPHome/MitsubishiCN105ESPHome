@@ -203,6 +203,7 @@ climate:
   - platform: cn105
     id: hp
     name: "My Heat Pump"
+    auto_baud: true # find the heat pump's baud rate
     update_interval: 2s # update interval can be adjusted after a first run and logs monitoring
 
 # Default logging level
@@ -253,6 +254,8 @@ Recommended: start with `10s` and increase (e.g., `30s`) if you still miss early
 
 `wifi_wait_timeout` (default `120s`) is the longest the CN105 connection is held back while WiFi is down, counted from boot. If WiFi comes up in time, the connection starts once `connection_bootstrap_delay` has passed (counted from boot, as above). If WiFi is still down when the timeout expires, the component connects at once and skips that delay, since no OTA log stream can attach without WiFi anyway. With `0s` the component does not wait for WiFi at all: it connects once `connection_bootstrap_delay` has passed, whether or not WiFi is up. Use `0s` when the unit must keep working without WiFi or Home Assistant, and lower `connection_bootstrap_delay` if the connection has to start sooner. The heat pump handshake itself does not need WiFi.
 
+`auto_baud` (default `false`) finds the heat pump's baud rate. The component sends a CONNECT at the `baud_rate` of the UART and waits 1 s. If it is not answered, it switches speed (9600 or 2400), sends another CONNECT and waits 9 s, then switches back and repeats, so one round takes 10 s. A later reconnect tries the speed that last worked first. The speed is not saved across reboots. Without this option, the component only uses the configured `baud_rate` and retries every 10 s.
+
 `installer_mode` enables an extended CN105 connection handshake (CONNECT command `0x5B`) **after** a successful standard handshake (`0x5A`). Some indoor units (notably some ducted SEZ variants) may require this to unlock installer/service privileges so that Function Settings (ISU / `hardware_settings`) return real values instead of `0`. Default is `false` for maximum compatibility. The sequence is:
 
 1. The component sends `0x5A` and waits for `0x7A`, exactly as without `installer_mode`.
@@ -299,6 +302,8 @@ climate:
     connection_bootstrap_delay: 30s
     # Longest wait for WiFi at boot before connecting to the heat pump anyway (default 120s). 0s = don't wait for WiFi: connect after connection_bootstrap_delay
     wifi_wait_timeout: 120s
+    # Find the heat pump's baud rate, starting at the UART's baud_rate (default: false)
+    auto_baud: true
     # Optional: use extended CONNECT handshake (0x5B) for installer/service privileges
     installer_mode: false
     # Switch the unit back on after a Function Settings read/write, if it was on before (default: false)
@@ -839,6 +844,7 @@ climate:
     remote_temperature_keepalive_interval: 20s # Auto re-send external temp (like Kumo)
     update_interval: 2s
     debounce_delay: 100ms
+    auto_baud: true # find the heat pump's baud rate
     # Various optional sensors, not all sensors are supported by all heatpumps
     compressor_frequency_sensor:
       name: Compressor Frequency
@@ -1398,6 +1404,7 @@ climate:
     name: Climate Control
     uart_id: HP_UART
     uart_pac: PAC_UART
+    auto_baud: true # find the heat pump's baud rate
     pac_passthrough_timeout: 60s
     # pac_block_functions_set: false   # default true; false forwards the controller's function SETs
     pac_passthrough_switch:

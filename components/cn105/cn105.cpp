@@ -67,7 +67,15 @@ CN105Climate::CN105Climate(uart::UARTComponent* uart, bool lossnay) :
         [this](const char* name) { this->cancel_timeout(name); },
         [this]() { this->setHeatpumpConnected(true); },
         [this]() {
-            ESP_LOGE(LOG_CONN_TAG, "--> Heatpump did not reply: NOT CONNECTED <--");
+            if (this->handshake_.is_auto_baud_enabled()) {
+                const uint32_t next = esphome::cn105::ConnectHandshake::next_auto_baud(this->parent_->get_baud_rate());
+                ESP_LOGW(LOG_CONN_TAG, "Heatpump did not reply, auto-baud: trying %" PRIu32 " baud", next);
+                this->parent_->set_baud_rate(next);
+                this->handshake_.on_baud_switched();
+            }
+            else {
+                ESP_LOGE(LOG_CONN_TAG, "--> Heatpump did not reply: NOT CONNECTED <--");
+            }
             ESP_LOGI(LOG_CONN_TAG, "Reinitializing UART and trying to connect again...");
             this->reconnectUART();
         },
@@ -551,6 +559,9 @@ void CN105Climate::force_low_level_uart_reinit() {
     uart_get_baudrate(port, &eff_baud);
     ESP_LOGD(TAG, "UART effective baud=%lu tx_pin=%d rx_pin=%d", (unsigned long)eff_baud, this->tx_pin_, this->rx_pin_);
 #else
-    // No ESP32: nothing to do
+    // Only auto-baud changes the speed at runtime; otherwise there is nothing to reload
+    if (this->handshake_.is_auto_baud_enabled()) {
+        this->parent_->load_settings(false);
+    }
 #endif
 }

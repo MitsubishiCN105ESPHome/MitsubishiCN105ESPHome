@@ -343,7 +343,7 @@ uart:
     tx_pin: GPIO21
     rx_pin: GPIO25
   - id: PAC_UART
-    baud_rate: 2400
+    baud_rate: 9600  # use 2400 if the controller does not connect at 9600
     tx_pin: GPIO19
     rx_pin: GPIO22
 
@@ -387,7 +387,7 @@ Notes:
 | --- | --- |
 | Atom Lite does not power up | Check J1 pin 3 (5V) and pin 2 (GND) continuity to J4. Check the wires are in the correct positions in the PAP-05V-S housing |
 | Atom Lite boots, no heat pump connection | RX and TX swapped on J1, a bad ADuM1201 soldering joint on U1, or R1 missing. Check the logs for the connection messages |
-| Controller does not connect (normal mode) | Pins 4 and 5 of the PALR-05VF housing swapped, or a bad joint on U2. Check R2 |
+| Controller does not connect (normal mode) | Pins 4 and 5 of the PALR-05VF housing swapped, or a bad joint on U2. Check R2. If the wiring is good, try the other [controller baud rate](pac-passthrough.md#controller-baud-rate) |
 | Controller shows no data | Check that the ESP is polling (`PAC_READ`/`PAC_WRITE` debug logs). See the [troubleshooting table](pac-passthrough.md#logging-and-troubleshooting) |
 | Random resets or Wi-Fi drops after the controller is added | 5 V rail overloaded. See the note in [Installation](#installation) |
 | Heat pump or controller behaves oddly after installation | Unplug everything, repeat the [continuity and shorts](#continuity-and-shorts) tests, and look for solder bridges on the U1 and U2 pins |

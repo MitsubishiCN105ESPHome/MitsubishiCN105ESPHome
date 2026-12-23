@@ -1388,7 +1388,7 @@ uart:
     tx_pin: GPIO21
     rx_pin: GPIO25
   - id: PAC_UART
-    baud_rate: 2400
+    baud_rate: 9600  # use 2400 if the controller does not connect at 9600
     tx_pin: GPIO19
     rx_pin: GPIO22
 

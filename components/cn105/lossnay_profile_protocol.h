@@ -2,6 +2,9 @@
 #include "cn105_protocol.h"
 #include "protocol_profile.h"
 #include "esphome/components/climate/climate_mode.h"
+#include <cmath>
+#include <cstdio>
+#include <string>
 
 static const uint8_t LOSSNAY_PROFILE = 0x34;
 static const uint8_t LOSSNAY_MODE[3] = { 0x00, 0x01, 0x02 };
@@ -35,6 +38,50 @@ inline LossnaySettingsBytes decode_lossnay_settings(const uint8_t* data) {
 inline std::optional<uint8_t> decode_lossnay_actual_mode(const uint8_t* data) {
     const uint8_t actual_mode = data[8];
     return actual_mode <= 0x01 ? std::optional<uint8_t>{actual_mode} : std::nullopt;
+}
+
+/// Run state from a Lossnay 0x09 payload: the actual mode (data[8], see above) and the
+/// speeds the supply and exhaust fans are running at (data[9]/data[10], 0 when stopped).
+struct LossnayRunState {
+    uint8_t actual_mode;
+    uint8_t supply_fan;
+    uint8_t exhaust_fan;
+};
+
+inline LossnayRunState decode_lossnay_run_state(const uint8_t* data) {
+    return {data[8], data[9], data[10]};
+}
+
+/// A Lossnay 0x03 air temperature byte: (raw - 128) / 2 degC; 0 or 1 means no reading.
+/// data[5] is outdoor air (OA) and data[6] return air from the rooms (RA), both measured
+/// before the heat exchanger.
+inline float decode_lossnay_air_temperature(uint8_t raw) {
+    return raw > 1 ? (static_cast<int>(raw) - 128) / 2.0f : NAN;
+}
+
+/// What the unit is doing: "Heat recovery", "Bypass" or "Off", or nullptr if unknown.
+/// The actual-mode byte keeps its last value in standby, so the unit counts as off when the
+/// power is off or neither fan turns (which also covers a unit stopped by a fault).
+inline const char* lossnay_running_mode(bool power_on, const LossnayRunState& state) {
+    if (!power_on || (state.supply_fan == 0 && state.exhaust_fan == 0)) return "Off";
+    switch (state.actual_mode) {
+        case 0x00: return "Heat recovery";
+        case 0x01: return "Bypass";
+        default: return nullptr;
+    }
+}
+
+/// Error from a Lossnay 0x04 payload. data[4] (bit 7 masked, as for heat pumps) and data[5]
+/// hold Mitsubishi's 4-digit check code as hex digits: 0xC1 0x16 is check code 4116.
+inline std::string decode_lossnay_error(const uint8_t* data) {
+    const uint8_t code = data[4] & 0x7F;
+    const uint8_t sub = data[5];
+    if (code == 0 && sub == 0) return "No Error";
+    const char* description = "";
+    if (code == 0x41 && sub == 0x16) description = " - Fan motor abnormality";
+    char buffer[48];
+    std::snprintf(buffer, sizeof(buffer), "%02X%02X%s", code, sub, description);
+    return buffer;
 }
 
 /// Apply confirmed Lossnay fields to a full 0x41 SET packet.

@@ -1085,7 +1085,7 @@ auto_sub_mode_sensor:
 
 - `stage_sensor` is the actual fan speed of the indoor unit. This is called stage in some documentation. Reported speeds include `IDLE`, `LOW`, `GENTLE`, `MEDIUM`, `MODERATE`, `HIGH` and `DIFFUSE`, named using Mitsubishi documentation conventions.
 
-- `auto_sub_mode_sensor` indicates what actual mode the unit is in when in AUTO. Modes are `AUTO_OFF`, meaning AUTO is disabled, `AUTO_COOL`, meaning AUTO and cooling, `AUTO_HEAT`, meaning AUTO and heating and `AUTO_LEADER`, meaning this unit is the leader in a multi-head unit and selects the heat/cool mode that the others follow.
+- `auto_sub_mode_sensor` indicates what actual mode the unit is in when in AUTO. Modes are `AUTO_OFF`, meaning AUTO is disabled, `AUTO_COOL`, meaning AUTO and cooling, `AUTO_HEAT`, meaning AUTO and heating and `AUTO_LEADER`, meaning this unit is the leader in a multi-head unit and selects the heat/cool mode that the others follow. A single MSZ-AP also reported `AUTO_LEADER` while cooling. In `HEAT_COOL` and `AUTO` the climate action can stay `cooling` through the change from `AUTO_COOL` to `AUTO_LEADER`.
 
 - `sub_mode_sensor` indicates additional detail on the current behavior of the unit. The Sub Modes are:
   - `NORMAL` - the unit is in an active mode (heat, cool, dry, etc.) and is either running, or waiting to run

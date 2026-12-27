@@ -166,7 +166,14 @@ void HeatPumpProfile::decode_settings() {
 
     // --- AIRFLOW CONTROL END
 
+    const bool run_ended = this->auto_cooling_run_.on_settings(
+        std::strcmp(receivedSettings.power, "ON") == 0 && std::strcmp(receivedSettings.mode, "AUTO") == 0);
     hp_.heatpumpUpdate(receivedSettings);
+    if (run_ended) {
+        const auto shown = hp_.action;
+        this->update_action();
+        if (hp_.action != shown) hp_.publish_state();
+    }
 }
 
 void HeatPumpProfile::decode_status() {
@@ -201,6 +208,7 @@ void HeatPumpProfile::decode_status() {
     receivedStatus.roomTemperature = hp_.currentStatus.roomTemperature;
     receivedStatus.outsideAirTemperature = hp_.currentStatus.outsideAirTemperature;
     receivedStatus.runtimeHours = hp_.currentStatus.runtimeHours;
+    this->auto_cooling_run_.on_operating(receivedStatus.operating);
     hp_.statusChanged(receivedStatus);
 }
 
@@ -271,11 +279,15 @@ bool HeatPumpProfile::decode_submode() {
     }
     // Track the auto sub mode even without its sensor: update_action() reads it to
     // report the direction hardware AUTO actually chose.
+    bool direction_changed = this->auto_cooling_run_.on_sub_modes(hp_.data[3], hp_.data[5], hp_.currentStatus.operating);
     if (!hp_.currentSettings.auto_sub_mode || strcmp(receivedSettings.auto_sub_mode, hp_.currentSettings.auto_sub_mode) != 0) {
         hp_.currentSettings.auto_sub_mode = receivedSettings.auto_sub_mode;
         if (hp_.Auto_sub_mode_sensor_ != nullptr) {
             hp_.Auto_sub_mode_sensor_->publish_state(receivedSettings.auto_sub_mode);
         }
+        direction_changed = true;
+    }
+    if (direction_changed) {
         this->update_action();
         climate_changed = true;
     }
@@ -901,7 +913,8 @@ void HeatPumpProfile::setActionIfOperatingTo(climate::ClimateAction action_if_op
 
 // Hardware AUTO (HEAT_COOL / AUTO) picks its own direction, which can disagree with
 // the band: a unit can heat with the room above the high setpoint. Trust the unit's
-// reported auto sub mode; returns false when it reports no direction.
+// reported auto sub mode, or the cooling run that AUTO_LEADER continues; returns false when
+// neither gives a direction.
 bool HeatPumpProfile::setActionFromAutoDirection() {
     switch (cn105_protocol::auto_direction(hp_.currentSettings.auto_sub_mode)) {
     case cn105_protocol::AutoDirection::HEAT:
@@ -911,6 +924,10 @@ bool HeatPumpProfile::setActionFromAutoDirection() {
         this->setActionIfOperatingTo(climate::CLIMATE_ACTION_COOLING);
         return true;
     default:
+        if (this->auto_cooling_run_.active()) {
+            this->setActionIfOperatingTo(climate::CLIMATE_ACTION_COOLING);
+            return true;
+        }
         return false;
     }
 }

@@ -738,12 +738,12 @@ TEST(ConnectHandshake, DisconnectKeepsInstallerDeclined) {
 }
 
 // ════════════════════════════════════════════════════════════════
-// Auto-baud: one CONNECT per speed, a short wait after the first, a long one after the second
+// Auto-baud: one CONNECT per speed
 // ════════════════════════════════════════════════════════════════
 
 namespace {
-constexpr uint32_t kFirst = ConnectHandshake::kAutoBaudFirstTimeoutMs;
-constexpr uint32_t kSecond = ConnectHandshake::kAutoBaudSecondTimeoutMs;
+constexpr uint32_t kFirst = ConnectHandshake::kAutoBaudConnectTimeoutMs;
+constexpr uint32_t kSecond = ConnectHandshake::kAutoBaudConnectTimeoutMs;
 constexpr uint32_t kRound = kFirst + kSecond;
 }  // namespace
 

@@ -1,0 +1,8 @@
+if(ESP_PLATFORM)
+    idf_component_register(INCLUDE_DIRS ".")
+    target_compile_features(${COMPONENT_LIB} INTERFACE cxx_std_17)
+else()
+    add_library(cn105_protocol INTERFACE)
+    target_include_directories(cn105_protocol INTERFACE "${CMAKE_CURRENT_LIST_DIR}")
+    target_compile_features(cn105_protocol INTERFACE cxx_std_17)
+endif()

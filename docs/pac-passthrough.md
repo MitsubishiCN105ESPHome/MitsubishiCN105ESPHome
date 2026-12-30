@@ -7,6 +7,7 @@ The ESP can sit **between the heat pump and an existing CN105 controller** (for 
 
 - [How it works](#how-it-works)
 - [Hardware](#hardware)
+- [Controller baud rate](#controller-baud-rate)
 - [Configuration](#configuration)
 - [Running without Home Assistant or WiFi](#running-without-home-assistant-or-wifi)
 - [Complete example](#complete-example)
@@ -55,7 +56,7 @@ The PAC UART is a second, independent CN105 serial port. Wire it the same way as
 - CN105 is 5 V logic and ESP32 pins are 3.3 V, so the PAC side needs its own level shifter channels.
 - TX and RX must be crossed: ESP TX goes to the controller's RX, and ESP RX goes to the controller's TX.
 - The two UARTs must use **different pins**. Configuration validation rejects shared pins.
-- Both UARTs must be configured with `baud_rate: 2400`. The component sets 8 data bits, even parity and 1 stop bit on both ports automatically.
+- Set `PAC_UART` to `baud_rate: 9600` (see [Controller baud rate](#controller-baud-rate)). The two ports do not need to match. The component sets 8 data bits, even parity and 1 stop bit on both automatically.
 
 > [!IMPORTANT]
 > This feature only changes the *data* path. Check the power arrangement for your controller and heat pump yourself; nothing in the firmware affects it.
@@ -65,6 +66,16 @@ The feature is **ESP32 only**. ESP8266 configurations fail validation if `uart_p
 > [!TIP]
 > For a ready-made build with an M5Stack Atom Lite and a small interposer PCB, including Gerbers, a parts list and assembly steps, see [PAC passthrough hardware: Atom Lite interposer board](pac-passthrough-hardware-atom-lite.md).
 > The same board can also be built without the controller side (U2, R2 and J3) for a lower-cost, single-port interface when you do not need passthrough.
+
+## Controller baud rate
+
+An unanswered controller can try more than one speed. This pattern was measured on one controller, the PAC-US445CN-1:
+
+1. Three `CONNECT` attempts at 9600 baud, about 0.56 s apart.
+2. A pause of about 1.65 s, then three attempts at 2400 baud, about 0.58 s apart.
+3. Another pause, then back to step 1. A full cycle takes about 5.6 s and repeats until the controller gets a reply.
+
+The ESP does not detect the controller's speed: `PAC_UART` listens only at its configured `baud_rate`. Set it to **9600**, and use **2400** if the controller does not connect at 9600, since other controllers may not try 9600. Before changing it, check that the heat pump session is up, because the ESP does not answer the controller until then (see [Before the heat pump session is up](#before-the-heat-pump-session-is-up)).
 
 ## Configuration
 
@@ -135,7 +146,7 @@ uart:
     tx_pin: GPIO21
     rx_pin: GPIO25
   - id: PAC_UART             # to the upstream controller
-    baud_rate: 2400
+    baud_rate: 9600          # use 2400 if the controller does not connect at 9600
     tx_pin: GPIO19
     rx_pin: GPIO22
 
@@ -384,7 +395,7 @@ Example of a decoded command in normal mode:
 | --- | --- |
 | `Home Assistant is now unavailable` / `available` | Availability changed. The passthrough timer starts or resets here. |
 | `Entering PAC passthrough` / `Leaving PAC passthrough` | Mode changes. |
-| Controller never connects | Check TX/RX crossing, level shifting, baud rate (2400) and that the PAC pins are not shared with the heat pump UART. |
+| Controller never connects | Check TX/RX crossing, level shifting, baud rate (try 9600, then 2400, see [Controller baud rate](#controller-baud-rate)) and that the PAC pins are not shared with the heat pump UART. |
 | `dropping invalid frame` | Bad checksum or wrong header, usually wiring noise or a wrong baud rate. |
 | `no cached reply for 0x.., not answering` | The ESP has not polled that code (see the cache table). |
 | `cache for 0x.. is stale, not answering` | The data is older than the limit (30 s, or two poll intervals if that is longer), for example because the heat pump stopped answering the ESP's polls. |
@@ -420,7 +431,7 @@ Example of a decoded command in normal mode:
 - **Controller temperatures are overridden, not merged.** While a remote temperature is active, the controller's own temperature packets are acknowledged and dropped. If the heat pump does not answer a remote temperature packet sent by the ESP, a controller acknowledgement arriving in the next 500 ms can be swallowed instead of relayed. This is rare and heals itself on the next request.
 - **The forced passthrough and disconnect switches are not persisted.** Both are off after every reboot unless `restore_mode` is set.
 - **A heartbeat source is only a freshness signal.** It proves Home Assistant is pushing state, not that your automations are working.
-- **Baud rate and parity of `PAC_UART`** are not validated beyond what the component forces (8E1). Set `baud_rate: 2400` yourself.
+- **Baud rate and parity of `PAC_UART`** are not validated beyond what the component forces (8E1). Set `baud_rate` yourself (see [Controller baud rate](#controller-baud-rate)).
 - **Forwarded function SETs change the unit's settings.** By default (`pac_block_functions_set: true`) a controller's function SETs are acknowledged and dropped. With `pac_block_functions_set: false`, they reach the heat pump. The session privilege is the ESP's own (see `installer_mode`), so a standard session may be ignored by the unit. The ESP's own copy of the function settings is not updated by forwarded SETs, so it re-reads them when passthrough ends (when something uses them, see above). Until then, the hardware setting entities in Home Assistant may show the old values.
 - **`restore_state_after_functions` does not cover the controller.** The power is saved and restored only around the ESP's own functions reads and writes. Function GETs and SETs the controller makes in passthrough are relayed as they are: restoring the power after them is the controller's job, as it is when it talks to the unit directly.
 - **The PAC cache only holds replies the ESP was waiting for.** A reply that arrives after its request timed out is neither used nor cached, so the controller is never answered from it. While the ESP writes the function settings itself (outside passthrough), the cached function replies are dropped before the write is sent and refilled by the read back, so the controller is never answered with the values from before the write.

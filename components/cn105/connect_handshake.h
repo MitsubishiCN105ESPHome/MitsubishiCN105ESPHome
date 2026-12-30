@@ -138,6 +138,18 @@ public:
     ConnectHandshake& operator=(const ConnectHandshake&) = delete;
 
     void set_installer_mode(bool on) { installer_mode_ = on; }
+
+    /// Auto-baud: CONNECT at the current speed, wait kAutoBaudConnectTimeoutMs, switch speed, CONNECT,
+    /// wait the same again, switch back, and repeat until the heat pump replies.
+    ///
+    /// This loosely emulates a PAC controller. An unanswered PAC-US445CN-1 sends three CONNECTs at
+    /// 9600 baud about 0.56 s apart, pauses about 1.65 s, sends three at 2400 baud about 0.58 s
+    /// apart, pauses again and repeats (about 5.6 s per cycle). Here there is one CONNECT per speed,
+    /// the first speed is the UART's baud_rate, and each round takes 10 s.
+    static constexpr uint32_t kAutoBaudConnectTimeoutMs = HandshakeProtocol::kFirstConnectTimeoutMs / 2;
+    void set_auto_baud(bool on) { auto_baud_ = on; }
+    bool is_auto_baud_enabled() const { return auto_baud_; }
+    static constexpr uint32_t next_auto_baud(uint32_t current) { return current == 9600 ? 2400 : 9600; }
     HandshakePhase phase() const { return phase_; }
     bool installer_session_active() const { return installer_session_active_; }
     bool installer_declined() const { return installer_declined_; }
@@ -146,7 +158,8 @@ public:
     void on_connect_sent() {
         reset_connection_();
         phase_ = HandshakePhase::AWAIT_STANDARD;
-        hooks_.set_timeout(kFirstConnectTimer, HandshakeProtocol::kFirstConnectTimeoutMs, [this]() {
+        uint32_t timeout_ms = auto_baud_ ? kAutoBaudConnectTimeoutMs : HandshakeProtocol::kFirstConnectTimeoutMs;
+        hooks_.set_timeout(kFirstConnectTimer, timeout_ms, [this]() {
             if (HandshakeProtocol::first_connect_timeout(phase_).reconnect) hooks_.on_first_connect_timeout();
         });
     }
@@ -225,6 +238,7 @@ private:
 
     HandshakeHooks hooks_;
     bool installer_mode_ = false;
+    bool auto_baud_ = false;
     HandshakePhase phase_ = HandshakePhase::IDLE;
     bool installer_session_active_ = false;
     bool installer_declined_ = false;

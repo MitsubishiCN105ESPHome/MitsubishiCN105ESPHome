@@ -201,6 +201,7 @@ CONF_DEBOUNCE_DELAY = "debounce_delay"
 CONF_CONNECTION_BOOTSTRAP_DELAY = "connection_bootstrap_delay"
 CONF_WIFI_WAIT_TIMEOUT = "wifi_wait_timeout"
 CONF_INSTALLER_MODE = "installer_mode"
+CONF_AUTO_BAUD = "auto_baud"
 CONF_LOSSNAY = "lossnay"
 CONF_SUPPLY_FAN_SPEED_SENSOR = "supply_fan_speed_sensor"
 CONF_EXHAUST_FAN_SPEED_SENSOR = "exhaust_fan_speed_sensor"
@@ -698,6 +699,7 @@ CONFIG_SCHEMA = (
             # counted from boot. 0s = bypass WiFi wait, skip to grace delay.
             cv.Optional(CONF_WIFI_WAIT_TIMEOUT, default="120s"): cv.positive_time_period_milliseconds,
             cv.Optional(CONF_INSTALLER_MODE, default=False): cv.boolean,
+            cv.Optional(CONF_AUTO_BAUD, default=False): cv.boolean,
             cv.Optional(CONF_LOSSNAY, default=False): cv.boolean,
             cv.Optional(CONF_SUPPLY_FAN_SPEED_SENSOR): LOSSNAY_FAN_SPEED_SENSOR_SCHEMA,
             cv.Optional(CONF_EXHAUST_FAN_SPEED_SENSOR): LOSSNAY_FAN_SPEED_SENSOR_SCHEMA,
@@ -783,6 +785,7 @@ def to_code(config):
     var = cg.new_Pvariable(config[CONF_ID], uart_var, config[CONF_LOSSNAY])
 
     cg.add(var.set_installer_mode(config[CONF_INSTALLER_MODE]))
+    cg.add(var.set_auto_baud(config[CONF_AUTO_BAUD]))
     cg.add(var.set_power_unit_is_btu(config[CONF_POWER_UNIT_IS_BTU]))
     cg.add(var.set_restore_state_after_functions(config[CONF_RESTORE_STATE_AFTER_FUNCTIONS]))
 

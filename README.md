@@ -253,6 +253,10 @@ Recommended: start with `10s` and increase (e.g., `30s`) if you still miss early
 
 `wifi_wait_timeout` (default `120s`) is the longest the CN105 connection is held back while WiFi is down, counted from boot. If WiFi comes up in time, the connection starts once `connection_bootstrap_delay` has passed (counted from boot, as above). If WiFi is still down when the timeout expires, the component connects at once and skips that delay, since no OTA log stream can attach without WiFi anyway. With `0s` the component does not wait for WiFi at all: it connects once `connection_bootstrap_delay` has passed, whether or not WiFi is up. Use `0s` when the unit must keep working without WiFi or Home Assistant, and lower `connection_bootstrap_delay` if the connection has to start sooner. The heat pump handshake itself does not need WiFi.
 
+`auto_baud` (default `false`) finds the heat pump's baud rate. The component sends a CONNECT at the `baud_rate` of the UART and waits 5 s. If it is not answered, it switches speed (9600 or 2400), sends another CONNECT and waits 5 s, then switches back and repeats, so one round takes 10 s. A later reconnect starts with the speed that last worked. The speed is not saved across reboots. Without this option, the component only uses the configured `baud_rate` and retries every 10 s.
+
+Use `auto_baud` with the UART set to 2400 or 9600. Any other `baud_rate` (4800, for example) is tried once and then never again, as the component only alternates between 9600 and 2400 afterwards. There is an unverified user report that on some SEZ-KD units an attempt at 2400 can make later attempts at 9600 fail until the indoor unit is power-cycled. If your unit only works at 9600, set `baud_rate: 9600` and leave `auto_baud` off.
+
 `installer_mode` enables an extended CN105 connection handshake (CONNECT command `0x5B`) **after** a successful standard handshake (`0x5A`). Some indoor units (notably some ducted SEZ variants) may require this to unlock installer/service privileges so that Function Settings (ISU / `hardware_settings`) return real values instead of `0`. Default is `false` for maximum compatibility. The sequence is:
 
 1. The component sends `0x5A` and waits for `0x7A`, exactly as without `installer_mode`.
@@ -299,6 +303,7 @@ climate:
     connection_bootstrap_delay: 30s
     # Longest wait for WiFi at boot before connecting to the heat pump anyway (default 120s). 0s = don't wait for WiFi: connect after connection_bootstrap_delay
     wifi_wait_timeout: 120s
+    # auto_baud: true   # find the heat pump's baud rate, starting at the UART's baud_rate
     # Optional: use extended CONNECT handshake (0x5B) for installer/service privileges
     installer_mode: false
     # Switch the unit back on after a Function Settings read/write, if it was on before (default: false)
@@ -865,6 +870,7 @@ climate:
     remote_temperature_keepalive_interval: 20s # Auto re-send external temp (like Kumo)
     update_interval: 2s
     debounce_delay: 100ms
+    # auto_baud: true   # finds the heat pump's baud rate
     # Various optional sensors, not all sensors are supported by all heatpumps
     compressor_frequency_sensor:
       name: Compressor Frequency
@@ -1414,7 +1420,7 @@ uart:
     tx_pin: GPIO21
     rx_pin: GPIO25
   - id: PAC_UART
-    baud_rate: 2400
+    baud_rate: 9600  # use 2400 if the controller does not connect at 9600
     tx_pin: GPIO19
     rx_pin: GPIO22
 

@@ -360,6 +360,7 @@ void CN105Climate::enterPacPassthrough() {
     // Published after the lock is released: the sensor's callbacks run synchronously, and an automation
     // that calls climate.control would lock wantedSettingsMutex again (std::mutex is not recursive).
     this->publishPacPassthroughState();
+    this->profile_->on_passthrough_entered();
 }
 
 void CN105Climate::exitPacPassthrough() {

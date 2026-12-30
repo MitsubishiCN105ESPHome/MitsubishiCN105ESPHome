@@ -167,13 +167,25 @@ void HeatPumpProfile::decode_settings() {
     // --- AIRFLOW CONTROL END
 
     const bool run_ended = this->auto_cooling_run_.on_settings(
-        std::strcmp(receivedSettings.power, "ON") == 0 && std::strcmp(receivedSettings.mode, "AUTO") == 0);
+        std::strcmp(receivedSettings.power, "ON") == 0 && std::strcmp(receivedSettings.mode, "AUTO") == 0 &&
+            !hp_.is_pac_passthrough(),
+        receivedSettings.temperature);
     hp_.heatpumpUpdate(receivedSettings);
-    if (run_ended) {
-        const auto shown = hp_.action;
-        this->update_action();
-        if (hp_.action != shown) hp_.publish_state();
-    }
+    if (run_ended) this->refresh_action();
+}
+
+// In passthrough the controller decides what is polled, so a stop can go unseen. The cooling run ends
+// here, and decode_settings() starts none until passthrough ends.
+void HeatPumpProfile::on_passthrough_entered() {
+    const bool run_ended = this->auto_cooling_run_.active();
+    this->auto_cooling_run_.reset();
+    if (run_ended) this->refresh_action();
+}
+
+void HeatPumpProfile::refresh_action() {
+    const auto shown = hp_.action;
+    this->update_action();
+    if (hp_.action != shown) hp_.publish_state();
 }
 
 void HeatPumpProfile::decode_status() {
@@ -208,7 +220,7 @@ void HeatPumpProfile::decode_status() {
     receivedStatus.roomTemperature = hp_.currentStatus.roomTemperature;
     receivedStatus.outsideAirTemperature = hp_.currentStatus.outsideAirTemperature;
     receivedStatus.runtimeHours = hp_.currentStatus.runtimeHours;
-    this->auto_cooling_run_.on_operating(receivedStatus.operating);
+    this->auto_cooling_run_.on_operating(receivedStatus.operating, receivedStatus.roomTemperature, CUSTOM_MILLIS);
     hp_.statusChanged(receivedStatus);
 }
 
@@ -279,7 +291,7 @@ bool HeatPumpProfile::decode_submode() {
     }
     // Track the auto sub mode even without its sensor: update_action() reads it to
     // report the direction hardware AUTO actually chose.
-    bool direction_changed = this->auto_cooling_run_.on_sub_modes(hp_.data[3], hp_.data[5], hp_.currentStatus.operating);
+    bool direction_changed = this->auto_cooling_run_.on_sub_modes(hp_.data[3], hp_.data[5]);
     if (!hp_.currentSettings.auto_sub_mode || strcmp(receivedSettings.auto_sub_mode, hp_.currentSettings.auto_sub_mode) != 0) {
         hp_.currentSettings.auto_sub_mode = receivedSettings.auto_sub_mode;
         if (hp_.Auto_sub_mode_sensor_ != nullptr) {

@@ -46,6 +46,7 @@ class HeatPumpProfile final : public Cn105ProtocolProfile {
     bool can_control_airflow() const override;
     void update_action() override;
     void reset() override { this->auto_cooling_run_.reset(); }
+    void on_passthrough_entered() override;
     void restore_setpoints() override;
     void save_setpoints() override;
     void sanitize_setpoints() override;
@@ -55,6 +56,7 @@ class HeatPumpProfile final : public Cn105ProtocolProfile {
     bool use_temperature_encoding_b_ = false;
     bool use_temperature_encoding_b_latched_ = false;
     bool wide_vane_adjust_ = false;
+    void refresh_action();
     cn105_protocol::AutoCoolingRun auto_cooling_run_;
     uint32_t last_dual_setpoint_change_ms_ = 0;
     char last_dual_setpoint_side_ = 'N';

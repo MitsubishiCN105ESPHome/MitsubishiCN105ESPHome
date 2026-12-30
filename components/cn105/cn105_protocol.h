@@ -579,44 +579,72 @@ inline AutoDirection auto_direction(const char* auto_sub_mode) {
 ///
 /// An MSZ-AP changes from AUTO_COOL (0x01) to 0x03 while it cools, and keeps reporting 0x03
 /// after a stop, also when it cools again. So 0x03 after 0x01 counts as cooling while the unit
-/// operates. When it starts to heat, one reply can still say 0x03 before 0x02 comes, so a restart
-/// counts from its second 0x09. 0x03 alone gives no direction: other units use it for something else.
+/// operates. Heating may report the same bytes: a heating start can still say 0x03 before 0x02
+/// comes, and other units may use 0x01 and 0x03 for something else. By its service manual (OBH788),
+/// an MSZ-AP that starts AUTO from OFF cools when the room is above the setpoint, and changes from
+/// cooling to heating after about 15 minutes with the room 1 C below it. Three checks look for heating:
+/// - 0x01 counts only with the room above the setpoint at the first operating 0x06 in AUTO after a
+///   stop or a reset;
+/// - while active() is false, the room 1 C or more below the setpoint ends the run, at once when the
+///   unit operates and after 10 minutes when it does not;
+/// - when the unit operates again with 0x03, active() waits for the second 0x09.
+/// 0x03 alone gives no direction.
 class AutoCoolingRun {
  public:
-    /// 0x02 reply, the first one of a round. The run ends when the unit is off or not in AUTO, and
-    /// at the fourth 0x02 since the last 0x09 that followed a 0x06. Returns true when active() changed.
-    bool on_settings(bool on_and_auto) {
+    /// 0x02 reply, the first one of a round. The run ends, and no other reply counts, when this may not
+    /// be followed (the unit is off or not in AUTO, or a PAC controller polls) or the unit has reported
+    /// no setpoint (-1). It also ends at the fourth 0x02 since the last 0x09 that followed a 0x06.
+    /// Returns true when active() changed.
+    bool on_settings(bool follow, float setpoint) {
         const bool was_active = active_;
-        if (!on_and_auto || ++rounds_ > 3) reset();
+        const bool usable = follow && setpoint > 0.0f;
+        if (!usable || ++rounds_ > 3) reset();
+        setpoint_ = usable ? setpoint : NAN;
         return was_active && !active_;
     }
-    /// Operating flag of a 0x06 reply. A stop ends active() at once.
-    void on_operating(bool operating) {
+    /// Operating flag of a 0x06 reply, with the room temperature of the last 0x03. A stop ends active() at once.
+    void on_operating(bool operating, float room, uint32_t now_ms) {
+        if (std::isnan(setpoint_)) return;  // no usable 0x02 yet
+        const bool cold = !(room - setpoint_ > -1.0f);  // also when the room temperature is unknown
+        const bool cold_stop = cold && !operating;
+        if (!cold_stop || !cold_stop_) cold_stop_ms_ = now_ms;
+        cold_stop_ = cold_stop;
+        if (operating && !operating_) warm_start_ = room > setpoint_;
         status_seen_ = true;
+        operating_ = operating;
         operated_ = operated_ && operating;
         active_ = active_ && operating;
+        if (cold && !active_ && (operating || now_ms - cold_stop_ms_ >= COLD_STOP_MS)) cool_reported_ = false;
     }
     /// Sub mode and auto sub mode bytes of a 0x09 reply. Returns true when active() changed.
-    bool on_sub_modes(uint8_t sub_mode, uint8_t auto_sub_mode, bool operating) {
+    bool on_sub_modes(uint8_t sub_mode, uint8_t auto_sub_mode) {
         const bool running = (sub_mode & 0xFE) == 0;  // no defrost, preheat, standby or off; bit 0 is ignored
         const bool was_active = active_;
         const bool fresh = status_seen_;
         if (fresh) rounds_ = 0;
         status_seen_ = false;
-        if (auto_sub_mode != 0x03 || !running) cool_reported_ = auto_sub_mode == 0x01 && running && operating && fresh;
-        active_ = cool_reported_ && auto_sub_mode == 0x03 && operating && (was_active || (fresh && operated_));
-        operated_ = operating && (fresh || operated_);
+        if (auto_sub_mode != 0x03 || !running) {
+            cool_reported_ = auto_sub_mode == 0x01 && running && operating_ && fresh && warm_start_;
+        }
+        active_ = cool_reported_ && auto_sub_mode == 0x03 && operating_ && (was_active || (fresh && operated_));
+        operated_ = operating_ && (fresh || operated_);
         return active_ != was_active;
     }
     void reset() { *this = AutoCoolingRun(); }
     bool active() const { return active_; }
 
  private:
+    static constexpr uint32_t COLD_STOP_MS = 10 * 60 * 1000;
     uint8_t rounds_ = 0;        // 0x02 replies since the last 0x09 that followed a 0x06
     bool status_seen_ = false;  // a 0x06 came since the last 0x09
+    bool operating_ = false;    // of the last 0x06
     bool operated_ = false;     // the unit operated at the last 0x09, without a stop since
+    bool warm_start_ = false;   // the room was above the setpoint at the first 0x06 that said operating
+    bool cold_stop_ = false;    // the last 0x06 said stopped, with the room 1 C or more below the setpoint
+    uint32_t cold_stop_ms_ = 0;  // the first 0x06 in a row that said so
     bool cool_reported_ = false;
     bool active_ = false;
+    float setpoint_ = NAN;      // of the last 0x02
 };
 
 // ════════════════════════════════════════════════════════════════

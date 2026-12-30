@@ -140,7 +140,7 @@ public:
     void set_installer_mode(bool on) { installer_mode_ = on; }
 
     /// Auto-baud: CONNECT at the current speed, wait kAutoBaudConnectTimeoutMs, switch speed, CONNECT,
-    /// wait out the rest of the 10 s, switch back, and repeat until the heat pump replies.
+    /// wait the same again, switch back, and repeat until the heat pump replies.
     ///
     /// This loosely emulates a PAC controller. An unanswered PAC-US445CN-1 sends three CONNECTs at
     /// 9600 baud about 0.56 s apart, pauses about 1.65 s, sends three at 2400 baud about 0.58 s
@@ -149,7 +149,6 @@ public:
     static constexpr uint32_t kAutoBaudConnectTimeoutMs = HandshakeProtocol::kFirstConnectTimeoutMs / 2;
     void set_auto_baud(bool on) { auto_baud_ = on; }
     bool is_auto_baud_enabled() const { return auto_baud_; }
-    void on_baud_switched() { is_second_auto_baud_ = !is_second_auto_baud_; }
     static constexpr uint32_t next_auto_baud(uint32_t current) { return current == 9600 ? 2400 : 9600; }
     HandshakePhase phase() const { return phase_; }
     bool installer_session_active() const { return installer_session_active_; }
@@ -178,7 +177,6 @@ public:
             emit_(HandshakeEvent::UNEXPECTED_STANDARD);
             return;
         }
-        is_second_auto_baud_ = false;  // this baud rate works: a later reconnect tries it first
         emit_(HandshakeEvent::SESSION_STARTED);
         if (installer_mode_ && !decision.send_installer) emit_(HandshakeEvent::INSTALLER_SKIPPED);
         apply_(decision);
@@ -241,7 +239,6 @@ private:
     HandshakeHooks hooks_;
     bool installer_mode_ = false;
     bool auto_baud_ = false;
-    bool is_second_auto_baud_ = false;
     HandshakePhase phase_ = HandshakePhase::IDLE;
     bool installer_session_active_ = false;
     bool installer_declined_ = false;

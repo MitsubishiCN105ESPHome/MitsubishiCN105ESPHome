@@ -71,7 +71,6 @@ CN105Climate::CN105Climate(uart::UARTComponent* uart, bool lossnay) :
                 const uint32_t next = esphome::cn105::ConnectHandshake::next_auto_baud(this->parent_->get_baud_rate());
                 ESP_LOGW(LOG_CONN_TAG, "Heatpump did not reply, auto-baud: trying %" PRIu32 " baud", next);
                 this->parent_->set_baud_rate(next);
-                this->handshake_.on_baud_switched();
             }
             else {
                 ESP_LOGE(LOG_CONN_TAG, "--> Heatpump did not reply: NOT CONNECTED <--");

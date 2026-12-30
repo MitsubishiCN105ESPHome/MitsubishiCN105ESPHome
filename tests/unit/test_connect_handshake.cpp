@@ -147,7 +147,6 @@ private:
     void onFirstConnectTimeout() {
         if (hs.is_auto_baud_enabled()) {
             baud = ConnectHandshake::next_auto_baud(baud);
-            hs.on_baud_switched();
         }
         reconnectUART();
     }
@@ -742,9 +741,8 @@ TEST(ConnectHandshake, DisconnectKeepsInstallerDeclined) {
 // ════════════════════════════════════════════════════════════════
 
 namespace {
-constexpr uint32_t kFirst = ConnectHandshake::kAutoBaudConnectTimeoutMs;
-constexpr uint32_t kSecond = ConnectHandshake::kAutoBaudConnectTimeoutMs;
-constexpr uint32_t kRound = kFirst + kSecond;
+constexpr uint32_t kWait = ConnectHandshake::kAutoBaudConnectTimeoutMs;
+constexpr uint32_t kRound = 2 * kWait;
 }  // namespace
 
 TEST(AutoBaud, NextBaud) {
@@ -752,17 +750,17 @@ TEST(AutoBaud, NextBaud) {
     EXPECT_EQ(ConnectHandshake::next_auto_baud(9600), 2400u);
 }
 
-TEST(AutoBaud, ShortWaitThenLongWaitThenBack) {
+TEST(AutoBaud, SwitchesSpeedAfterEachWait) {
     HandshakeSim sim(false);
     sim.hs.set_auto_baud(true);
     sim.sendFirstConnectionPacket();
 
-    sim.advance(kFirst - 1);
+    sim.advance(kWait - 1);
     EXPECT_EQ(sim.connect_bauds.size(), 1u);
     sim.advance(1);
     EXPECT_EQ(sim.connect_bauds, (std::vector<uint32_t>{2400, 9600}));
 
-    sim.advance(kSecond - 1);
+    sim.advance(kWait - 1);
     EXPECT_EQ(sim.connect_bauds.size(), 2u);
     sim.advance(1);
     EXPECT_EQ(sim.connect_bauds, (std::vector<uint32_t>{2400, 9600, 2400}));
@@ -783,7 +781,7 @@ TEST(AutoBaud, ReplyAtEitherSpeedStopsTheCycle) {
         HandshakeSim sim(false);
         sim.hs.set_auto_baud(true);
         sim.sendFirstConnectionPacket();
-        if (second) sim.advance(kFirst);
+        if (second) sim.advance(kWait);
 
         sim.onFrame(0x7a);
         sim.advance(60000);
@@ -798,14 +796,14 @@ TEST(AutoBaud, ReconnectTriesTheWorkingSpeedFirst) {
     HandshakeSim sim(false);
     sim.hs.set_auto_baud(true);
     sim.sendFirstConnectionPacket();
-    sim.advance(kFirst);
+    sim.advance(kWait);
     sim.onFrame(0x7a);
     ASSERT_TRUE(sim.connected());
     sim.connect_bauds.clear();
 
     sim.hs.on_disconnect();
     sim.sendFirstConnectionPacket();
-    sim.advance(kFirst);
+    sim.advance(kWait);
 
     EXPECT_EQ(sim.connect_bauds, (std::vector<uint32_t>{9600, 2400}));
 }

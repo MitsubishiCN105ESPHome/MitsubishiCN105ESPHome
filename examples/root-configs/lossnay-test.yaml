@@ -36,3 +36,15 @@ climate:
         - MEDIUM
         - MIDDLE
         - HIGH
+    outside_air_temperature_sensor:
+      name: Outdoor air temperature
+    return_air_temperature_sensor:
+      name: Return air temperature
+    supply_fan_speed_sensor:
+      name: Supply fan speed
+    exhaust_fan_speed_sensor:
+      name: Exhaust fan speed
+    running_mode_sensor:
+      name: Running mode
+    error_code_sensor:
+      name: Error code

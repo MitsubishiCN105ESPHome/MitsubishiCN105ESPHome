@@ -29,10 +29,7 @@ void publish_text(text_sensor::TextSensor* sensor, const char* value) {
 // Shows a text sensor as unknown, as a NAN reading does for a sensor.
 void clear_text(text_sensor::TextSensor* sensor) {
     if (sensor == nullptr || !sensor->has_state()) return;
-    sensor->set_has_state(false);
-#ifdef USE_CONTROLLER_REGISTRY
-    ControllerRegistry::notify_text_sensor_update(sensor);
-#endif
+    sensor->publish_state("");
 }
 
 }  // namespace

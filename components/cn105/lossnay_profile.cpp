@@ -1,10 +1,6 @@
 #include "lossnay_profile.h"
 #include "cn105.h"
 
-#ifdef USE_CONTROLLER_REGISTRY
-#include "esphome/core/controller_registry.h"
-#endif
-
 #include <cmath>
 #include <cstring>
 
@@ -29,7 +25,7 @@ void publish_text(text_sensor::TextSensor* sensor, const char* value) {
 // Shows a text sensor as unknown, as a NAN reading does for a sensor.
 void clear_text(text_sensor::TextSensor* sensor) {
     if (sensor == nullptr || !sensor->has_state()) return;
-    sensor->publish_state("");
+    sensor->set_has_state(false);
 }
 
 }  // namespace
